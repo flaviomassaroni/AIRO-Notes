@@ -1,0 +1,43 @@
+Stroke represents a major cause of long-term neurological disability globally: over 93 milion cases for an estimated global economic cost of more than 890 Bilion.
+Between 55% and 75% of survivors have chronic upper limb motor deficit, which compromises autonomy in daily activities. This can be contextualized in perspective of quality of life. 
+The time required by therapeutic exercies varies on average between 8 and 44 minutes per day, which are significantly lower that reccomended doses to induce stable cortical reorganization.
+
+Current standard stroke rehabilitation combines conventional physiotherapy with commercial robotic orthoses such as the Bioservo SEM Glove, Gloreha, and Hand of Hope. However, these passive systems facilitate peripheral joint mobilization without engaging cortical pathways, failing to induce the neuroplastic modifications required for central synaptic excitability. Compounding this limitation, most patients receive virtually no structured rehabilitation post-discharge. Genuine motor recovery requires precise temporal synchronization between motor intent and BCI feedback to drive synaptic plasticity. The primary bottleneck remains delivery, as validated systems like IpsiHand require continuous clinical supervision, leaving an unaddressed need for autonomous, home-deployable solutions.
+
+Unsupervised home deployment demands three critical conditions that human operators cannot reliably provide: continuous presence across high-frequency protocols, sub-300 ms reactive latency to satisfy Hebbian coincidence windows, and trial-to-trial consistency to eliminate inter-therapist variance. While therapists cannot manually detect ERD onset or sustain this operational cadence at home, an automated closed-loop BCI system enforces strict contingency criteria continuously. Crucially, this technology does not replace clinical oversight—which remains guided asynchronously via remote dashboards—but instead automates physical presence, millisecond reactivity, and procedural fidelity.
+
+The proposed solution is a BCI triggered soft robotic GLOVE, wearable, unsipervised home system used in autonomous sessions in the required times and consistency. A GUI manages session setup, the therapist supervises asynchronously.
+The architecture is modelled as a serial kinematic chains anchored to a rigid palm frame, utilizing pneumatic network (PneuNet) actuators to ensure intrinsic safety and passive adaptability in unsupervised home settings. Although the geometric model captures 14 anatomical Degrees of Freedom (DoFs),m but the device is intentionally under-actuated to 5 active DoFs via a single independent pressure channel per digit.
+
+This reduction in control complexity is driven by three key factors:
+
+1.Biological Synergies: Aligning with motor control principles, the system focuses on restoring gross functional grasping synergies rather than isolated joint articulation.
+2.Embodied Intelligence: The PneuNet architecture relies on morphological computation, allowing internal fluid redistribution to naturally adapt the elastomeric structure to variable object geometries without requiring high-density sensor arrays or complex control algorithms.
+3.Ergonomic and Donning Constraints: Minimizing physical hardware reduces system weight, preventing muscular fatigue and shoulder compensation while enabling autonomous, single-handed donning by hemiparetic users.
+
+Mathematically, this under-actuated architecture defines a constrained kinematic mapping coupling the 14-dimensional joint space ($q \in \mathbb{R}^{14}$) to the 5-dimensional actuator pressure space ($u \in \mathbb{R}^5$) via a non-linear vector function:
+
+$$q = g(u)$$
+
+Here, the passive elasticity of the silicone elastomer acts as an intrinsic virtual restoring spring, guaranteeing a unique and statically stable equilibrium configuration for any given input pressure vector $u$.
+
+The sensing and control architecture integrates dual-layer feedback—neurological (EEG) signals and local biomechanical parameters—to ensure strict safety and closed-loop responsiveness in unsupervised environments. To comply with medical device safety and software standards (IEC 60601-1, IEC 62304, and ISO 13849), the system incorporates three quantitative safety mechanisms:
+
+1)Admittance Control ($F \to v$): Palmar piezoelectric sensors synamically measure interaction forces and modulate pneumatic pressure, yelding automatically to spastic resistance. In addition joint boundaries are strictly preserved via software-enforced virtual fixtures.
+
+2)Fail-Safe Signal Monitoring: The firmware continuously monitors electrode impedance and signal-to-noise ratio (SNR). If signal loss exceeds $1\text{ s}$, all pneumatic valves exhaust within $200\text{ ms}$, preventing unintended autonomous actuation.
+
+3)Hardware Emergency Stop: A high-visibility physical switch on the controller allows single-handed activation via the patient's unaffected limb, cutting valve power and exhausting system pressure independently of the software state.
+
+The neurological sensing pipeline translates raw EEG into precise robotic actuation in real time. We process four frequency sub-bands using FBCSP to build a compact feature vector, then feed it into an Adaptive LDA. This classifier recursively updates online to handle signal drift caused by brain plasticity, patient fatigue, and electrode movement. The entire system executes in under 300 milliseconds—meeting the Hebbian learning window required for stroke recovery—and directly commands five solenoid valves to modulate digit pressure via our admittance controller.
+
+We enforce Level 2 Shared Control to keep the patient actively driving motor intent—a critical requirement for Hebbian plasticity, since passive movement does not induce neuroplasticity. The system features a self-donning dry-electrode headset for unilateral hemiparesis, paired with respiratory synchronization to eliminate false-positive EEG detections. The complete closed-loop architecture—from respiratory-synced EEG to soft glove actuation and remote clinician control—delivers visuo-proprioceptive feedback under 300 milliseconds.
+
+Why is this solution feasible right now? Three core technologies have finally converged: clinical-quality dry EEG that allows home self-donning, real-time edge computing for our decoding pipeline, and affordable soft robotics.
+While these components are mature and ready to integrate, two key developments remain: adapting ERD decoding for patients with severe cortical lesions, and establishing an EU MDR home-safety protocol, which currently doesn't exist for unsupervised BCI orthoses.
+
+Classified as a Class II/IIb medical device in the US and EU, our system integrates directly into existing reimbursement frameworks to lower clinic labor costs through remote supervision while generating immediate recurring revenue from disposable electrode pads.
+
+We’ve addressed three key risks in our design. For severe cortical lesions, we screen patients for residual pathways using TMS to ensure decoding viability. To handle high spasticity, we set an inclusion threshold of MAS 2 or lower, backed by an auto-cutoff if safety force limits are breached. To prevent clinician rejection, we frame the system not as a replacement for physical therapists, but as a data-rich tool that empowers them to scale treatment.
+
+Finally, we are clear on our scope limitations: self-donning requires one functional hand, motor imagery requires intact cognitive capacity, and the device is built specifically for high-rep dose intensification—not to replace comprehensive clinical therapy.
