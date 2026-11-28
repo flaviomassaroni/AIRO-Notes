@@ -1,3 +1,968 @@
 \chapter{Motion Control}
-\label{ch:Motion Control}
-% Contenuto del capitolo
+\label{ch:motion-control}
+
+The previous chapter ended with a \emph{plan}: a desired trajectory
+\( q_d(t) \) that respects the kinematic constraints of the robot, together
+with the inputs \( v_d(t),\omega_d(t) \) that generate it. If we simply
+send those inputs to the wheels, nothing guarantees that the robot will
+actually follow the plan. The initial pose may not be exactly the planned
+one, the wheels slip, the wheel radius is not exactly the nominal one, the
+floor is never perfectly flat. Small errors do not disappear: they
+accumulate. To correct them we need \emph{feedback}: we measure where the
+robot actually is (a problem we will tackle in the chapter on
+localization), compare it with where it should be, and use the difference to
+modify the commands. This chapter is about how to do this in a principled
+way. A complete treatment can be found in~\cite{siciliano2025foundations}.
+
+\begin{nb}[Feedforward and feedback]
+A controller that sends the planned inputs without looking at the robot is
+an \emph{open-loop} controller, and the planned inputs are called the
+\emph{feedforward} term: they are what we would command if the world were
+perfect. A \emph{closed-loop} controller adds a \emph{feedback} term that
+depends on the \emph{error} between desired and actual behavior:
+\[
+\text{command} \;=\; \text{feedforward} \;+\; \text{correction}(\text{error}).
+\]
+When the error is zero the correction vanishes and we are left with the
+plan; when the robot drifts away, the correction pushes it back. Almost all
+the controllers of this chapter have exactly this structure.
+\end{nb}
+
+\section{Control Setting and Tasks}
+\label{sec:control-setting}
+
+In the courses on manipulators the control input was the joint torque, so
+the dynamic model of the robot was part of the control design. For wheeled
+mobile robots we can follow a much simpler route. The wheel motors are
+normally equipped with fast low-level loops (typically PID controllers)
+that make the actual wheel velocity follow a velocity reference very
+reliably, and the dynamics that remain can be canceled by feedback. As a
+consequence, we design the high-level controller on the \emph{kinematic
+model} alone, and we treat the linear and angular velocities \( (v,\omega) \)
+as the commands, i.e.\ as the inputs of the system. Figure~\ref{fig:mc-scheme}
+shows the actual control scheme and the simplified one that we use for
+design.
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.8\linewidth]{images/motion_control_scheme.png}
+    \caption{Actual control scheme.}
+    \label{fig:mc-scheme}
+\end{figure}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.75\linewidth]{images/motion_control_scheme2.png}
+    \caption{Simplified control scheme (for design).}
+    \label{fig:mc-scheme-simple}
+\end{figure}
+Throughout the chapter the robot is the unicycle of
+Equation~\eqref{eq:unicycle}, with configuration \( q=(x,y,\theta) \) and
+inputs \( v,\omega \):
+\[
+\dot x = v\cos\theta, \qquad \dot y = v\sin\theta, \qquad \dot\theta = \omega .
+\]
+We consider two control tasks.
+\begin{itemize}
+    \item In \textbf{trajectory tracking} the robot must converge to a
+          desired Cartesian trajectory \( (x_d(t),y_d(t)) \), which
+          depends on time.
+    \item In \textbf{posture regulation} the robot must converge to a
+          desired \emph{constant} configuration \( q_d \).
+\end{itemize}
+Tracking is the more relevant task in practice, because moving along
+planned trajectories reduces the risk of collisions. Regulation, on the
+other hand, does not require any planning: it is enough to know where we
+want to go. It would be natural to think of regulation as a special case of
+tracking (a trajectory that ends at \( q_d \)), but we will see that the two
+problems are mathematically very different, and this difference shapes the
+whole chapter.
+
+\section{Trajectory Tracking}
+\label{sec:trajectory-tracking}
+
+\subsection{The Reference}
+\label{subsec:tracking-reference}
+
+Let \( (x_d(t),y_d(t)) \) be an admissible desired trajectory for the
+unicycle, meaning that \( (\dot x_d(t),\dot y_d(t)) \) is continuous. Since
+the Cartesian coordinates are flat outputs (Section~\ref{sec:differential-flatness}),
+the whole desired state and the inputs that generate it can be computed
+from the desired trajectory and its derivatives:
+\begin{align}
+    \theta_d(t) &= \text{atan2}(\dot y_d(t),\dot x_d(t)) + k\pi,
+        \qquad k\in\{0,1\} \\
+    v_d(t) &= \pm\sqrt{\dot x_d^2(t)+\dot y_d^2(t)} \\
+    \omega_d(t) &= \frac{\ddot y_d(t)\,\dot x_d(t)-\ddot x_d(t)\,\dot y_d(t)}
+                        {\dot x_d^2(t)+\dot y_d^2(t)} .
+\end{align}
+These are the same reconstruction formulas of the previous chapter, written
+as functions of time instead of the path parameter \( s \): it is enough to
+compose the path with the timing law. The two values of \( k \) correspond
+to forward and backward motion. By construction \( q_d(t)=(x_d,y_d,\theta_d) \)
+is a state trajectory that the unicycle can follow exactly, with inputs
+\( v_d,\omega_d \):
+\[
+\dot x_d = v_d\cos\theta_d, \qquad \dot y_d = v_d\sin\theta_d,
+\qquad \dot\theta_d = \omega_d .
+\]
+In practice, what we measure is the actual configuration \( q \), and what
+we want is to make the distance between \( q \) and \( q_d \) go to zero.
+There are two ways to attack the problem. The first one (the one we
+describe first) works on the \emph{state error}: it uses the whole desired
+state \( q_d(t) \), obtained via flatness, as in Figure~\ref{fig:mc-scheme-tracking}.
+The second one works on the \emph{output error} only, i.e.\ on the Cartesian
+position, and does not need \( \theta_d \). They lead to controllers with
+different properties, which we compare at the end of the section.
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.8\linewidth]{images/motion_control_scheme3.png}
+    \caption{Tracking scheme based on the state error.}
+    \label{fig:mc-scheme-tracking}
+\end{figure}
+
+\subsection{State Error and Error Dynamics}
+\label{subsec:error-dynamics}
+
+We want to drive the state error \( q_d-q \) to zero. It is convenient to
+express the Cartesian part of the error in a frame rotated by \( \theta \),
+i.e.\ attached to the robot, with its \( x \)-axis along the sagittal axis:
+\begin{equation}
+\label{eq:state-error}
+    e = \begin{pmatrix} e_1\\ e_2\\ e_3 \end{pmatrix}
+      = \begin{pmatrix}
+            \cos\theta & \sin\theta & 0\\
+            -\sin\theta & \cos\theta & 0\\
+            0 & 0 & 1
+        \end{pmatrix}
+        \begin{pmatrix} x_d-x\\ y_d-y\\ \theta_d-\theta \end{pmatrix}.
+\end{equation}
+The pair \( (e_1,e_2) \) is the Cartesian error \( (x_d-x,\,y_d-y) \)
+expressed in the robot frame, as in Figure~\ref{fig:rotated-error}. It has a
+clear meaning: \( e_1 \) is the error along the direction of motion
+(\( e_1>0 \) means that the reference point is ahead of the robot),
+\( e_2 \) is the lateral error (\( e_2>0 \) means that the reference
+point is on the left of the robot), and \( e_3 \) is the heading error.
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.45\linewidth]{images/error.eps}
+    \caption{Error expressed in the rotated frame.}
+    \label{fig:rotated-error}
+\end{figure}
+To design a controller we need to know how the error evolves in time.
+Differentiating \( e_1 \) and \( e_2 \) (the rotation matrix depends on
+\( \theta \), which changes in time) and using the kinematic model of the
+robot and the one of the reference, we get, for \( e_1 \),
+\[
+\dot e_1 = \dot\theta\,e_2
+          + \cos\theta\,(v_d\cos\theta_d - v\cos\theta)
+          + \sin\theta\,(v_d\sin\theta_d - v\sin\theta)
+        = \omega\,e_2 + v_d\cos(\theta_d-\theta) - v ,
+\]
+and in the same way for \( e_2 \) (here we use the identity
+\( \sin(\theta_d-\theta)=\sin\theta_d\cos\theta-\cos\theta_d\sin\theta \)).
+The \textbf{error dynamics} is therefore
+\begin{align}
+    \dot e_1 &= v_d\cos e_3 - v + e_2\,\omega \label{eq:edyn1}\\
+    \dot e_2 &= v_d\sin e_3 - e_1\,\omega \label{eq:edyn2}\\
+    \dot e_3 &= \omega_d - \omega . \label{eq:edyn3}
+\end{align}
+It is a system whose inputs are the actual commands \( (v,\omega) \), and
+whose \emph{reference signals} \( v_d(t),\omega_d(t) \) appear in the
+equations. Our goal is now clear: find \( v \) and \( \omega \), as
+functions of the error, so that \( e\to 0 \). The difficulty is that this
+system is \textbf{nonlinear} and \textbf{time-varying}.
+
+\begin{nb}[Time-invariant and time-varying systems]
+A system \( \dot x = f(x,u) \) is \emph{time-invariant}: its laws do not
+change with time, so a behavior observed today is the same tomorrow. The
+error dynamics above is different: since \( v_d(t) \) and \( \omega_d(t) \)
+change along the trajectory, the equations themselves change as time
+passes, and we write \( \dot e=\eta(e,u,t) \). Time-varying systems are
+much harder to analyze: many of the standard tools only apply to
+time-invariant ones, and we will have to be careful about what they
+guarantee.
+\end{nb}
+
+\subsection{Approximate Linearization}
+\label{subsec:approx-linearization}
+
+Designing a controller for a nonlinear, time-varying system is hard in
+general. The classical engineering move is to \emph{linearize}: we study the
+system in a neighborhood of the situation we want to reach (here, zero
+error), where it behaves approximately like a linear system, and for
+linear systems we have very powerful and simple tools. Before applying this
+idea to our error dynamics, let us collect the few concepts we need.
+
+\begin{nb}[Equilibrium and stability]
+An \emph{equilibrium} of a system \( \dot x=f(x) \) is a point \( x_e \) where
+\( f(x_e)=0 \): if the system starts there, it stays there forever. We
+usually change coordinates so that \( x_e=0 \). The equilibrium is
+\emph{stable} if trajectories that start close to it stay close to it,
+and \emph{asymptotically stable} if, in addition, they converge to it.
+It is \emph{exponentially stable} if the convergence is at least as fast as a
+decaying exponential \( e^{-\lambda t} \). \emph{Stabilizing} a system means
+designing the input so that the point we want to reach becomes an
+asymptotically stable equilibrium of the closed-loop system. For us the
+equilibrium is \( e=0 \), i.e.\ zero tracking error.
+\end{nb}
+
+\begin{nb}[Linearization]
+Consider \( \dot x=\eta(x,u) \) with \( \eta(0,0)=0 \). Close to
+\( (x,u)=(0,0) \) a smooth function is well approximated by its first-order
+Taylor expansion, which involves the two Jacobian matrices
+\[
+A=\left.\pd{\eta}{x}\right|_{\substack{x=0\\u=0}}, \qquad
+B=\left.\pd{\eta}{u}\right|_{\substack{x=0\\u=0}} ,
+\]
+so that the system is approximated by the \emph{linear} system
+\( \dot x=Ax+Bu \), called the \emph{approximate linearization}. The
+approximation is good only near the equilibrium: any conclusion we draw is, in
+general, \emph{local}.
+\end{nb}
+
+\begin{nb}[Linear systems, eigenvalues and Hurwitz matrices]
+The solution of \( \dot x=Ax \) is a combination of exponentials
+\( e^{\lambda t} \), where \( \lambda \) are the eigenvalues of \( A \). It
+converges to zero if and only if all the eigenvalues have a strictly
+negative real part: such a matrix is called \emph{Hurwitz}. A nonzero
+imaginary part makes the response oscillate. If we apply the feedback
+\( u=Kx \), the closed-loop system is \( \dot x=(A+BK)x \), and the matrix
+\( K \) is ours to choose: we can place the eigenvalues of \( A+BK \) where
+we want, as long as the pair \( (A,B) \) is \emph{controllable}, i.e.\ the
+matrix
+\[
+\begin{pmatrix} B & AB & A^2B & \dots & A^{n-1}B \end{pmatrix}
+\]
+has full rank \( n \) (Kalman condition, the linear version of the
+controllability notion seen in the previous chapters).
+\end{nb}
+
+The following result is what allows us to go back from the linear
+approximation to the original nonlinear system.
+\begin{theorem}[Lyapunov's indirect method]
+\label{thm:lyapunov-indirect}
+If the approximate linearization of a nonlinear system at an equilibrium is
+asymptotically stable, then the equilibrium is \emph{locally} asymptotically
+stable for the nonlinear system.
+\end{theorem}
+The recipe is then: stabilize the linearization with a linear feedback
+\( u=Kx \), choosing \( K \) so that \( A+BK \) is Hurwitz, and apply the
+same feedback to the nonlinear system. Let us apply it to the error
+dynamics~\eqref{eq:edyn1}--\eqref{eq:edyn3}.
+
+\paragraph{An invertible change of inputs.}
+The recipe assumes that the origin is an \emph{unforced} equilibrium, i.e.\
+that zero input keeps the system at rest. This is not the case here: for
+\( e=0 \) the equations reduce to \( \dot e_1=v_d-v \) and
+\( \dot e_3=\omega_d-\omega \), so the error stays at zero only if we apply
+\( v=v_d \) and \( \omega=\omega_d \), which are \emph{not} zero. The fix is to
+redefine the inputs so that ``zero new input'' means ``apply the
+feedforward'':
+\begin{align}
+    w_1 &= v_d\cos e_3 - v \\
+    w_2 &= \omega_d - \omega .
+\end{align}
+This change is invertible (\( v=v_d\cos e_3-w_1 \), \( \omega=\omega_d-w_2 \)),
+so we lose nothing, and we can always recover the actual commands from the
+new inputs. Substituting \( \omega=\omega_d-w_2 \) in the error dynamics we get
+\begin{equation}
+\label{eq:error-fG}
+    \dot e = \underbrace{\begin{pmatrix}
+        \omega_d e_2\\ -\omega_d e_1+v_d\sin e_3\\ 0
+    \end{pmatrix}}_{f(e,t)}
+    + \underbrace{\begin{pmatrix}
+        1&-e_2\\ 0&e_1\\ 0&1
+    \end{pmatrix}}_{G(e)}
+    \begin{pmatrix} w_1\\ w_2 \end{pmatrix},
+\end{equation}
+which is at rest for \( e=0,\,w=0 \). Both the drift \( f \) and the input
+matrix \( G \) are nonlinear, and \( f \) is also time-varying through
+\( v_d(t),\omega_d(t) \).
+
+\paragraph{Linearization.}
+Computing the Jacobians of the right-hand side of~\eqref{eq:error-fG} with
+respect to \( e \) and \( w \), and evaluating them at \( e=0,\,w=0 \), gives
+\begin{equation}
+\label{eq:linearized-error}
+    \dot e = A(t)\,e + B\,w, \qquad
+    A(t)=\begin{pmatrix}
+        0&\omega_d&0\\ -\omega_d&0&v_d\\ 0&0&0
+    \end{pmatrix},\quad
+    B=\begin{pmatrix}
+        1&0\\ 0&0\\ 0&1
+    \end{pmatrix}.
+\end{equation}
+Can we stabilize it? We check the controllability condition. It is enough
+to build the first two blocks of the matrix:
+\[
+\text{rank}\begin{pmatrix} B & AB \end{pmatrix}
+= \text{rank}\begin{pmatrix}
+    1&0&0&0\\ 0&0&-\omega_d&v_d\\ 0&1&0&0
+\end{pmatrix} = 3
+\]
+as long as \( v_d \) or \( \omega_d \) is nonzero. So the linearization is
+controllable except when the reference stops (\( v_d=\omega_d=0 \)): at
+that point we lose the ability to control the error. This is a first hint
+that tracking and ``stopping'' do not go along well.
+
+\paragraph{Choosing the gains.}
+We use the linear feedback
+\begin{equation}
+\label{eq:linear-feedback}
+    w = Ke = \underbrace{\begin{pmatrix}
+        -k_1&0&0\\ 0&-k_2&-k_3
+    \end{pmatrix}}_{K} e ,
+\end{equation}
+which gives the closed-loop error dynamics
+\begin{equation}
+\label{eq:acl}
+    \dot e = (A(t)+BK)\,e = A_{cl}(t)\,e
+    = \begin{pmatrix}
+        -k_1&\omega_d&0\\ -\omega_d&0&v_d\\ 0&-k_2&-k_3
+    \end{pmatrix} e .
+\end{equation}
+We need to choose \( k_1,k_2,k_3 \) so that \( A_{cl} \) is Hurwitz. A
+convenient way to do it is to compare the characteristic polynomial of
+\( A_{cl} \) with a standard one that we know how to interpret.
+
+\begin{nb}[The second-order standard form: natural frequency and damping]
+The polynomial \( \lambda^2+2\zeta a\lambda+a^2 \) is the standard
+way to describe a second-order system. Its two roots are
+\( \lambda=-\zeta a\pm a\sqrt{\zeta^2-1} \). The two parameters have a
+physical meaning. The \emph{natural frequency} \( a>0 \) sets the speed of
+the response: the larger, the faster the system converges. The
+\emph{damping ratio} \( \zeta \) controls the oscillations: for
+\( \zeta<1 \) the roots are complex and the response oscillates with some
+overshoot, for \( \zeta\ge1 \) the roots are real and there is no overshoot.
+Instead of picking the gains blindly, we decide the desired behavior
+(\( a,\zeta \)) and then compute the gains that produce it.
+\end{nb}
+
+Expanding \( \det(\lambda I-A_{cl}) \) we obtain
+\[
+p(\lambda)=(\lambda+k_1)\big(\lambda^2+k_3\lambda+v_dk_2\big)
+          +\omega_d^2(\lambda+k_3).
+\]
+Letting
+\begin{equation}
+\label{eq:gains-linearization}
+    k_1=k_3=2\zeta a, \qquad k_2=\frac{a^2-\omega_d^2}{v_d},
+    \qquad a>0,\ \zeta\in(0,1),
+\end{equation}
+the polynomial factorizes as
+\[
+p(\lambda)=(\lambda+2\zeta a)\big(\lambda^2+2\zeta a\lambda+a^2\big),
+\]
+which is Hurwitz and independent of time: one real negative root, and a
+pair of complex roots with natural frequency \( a \) and damping \( \zeta \).
+Note that \( k_2 \) depends on \( v_d(t) \) and \( \omega_d(t) \), so the
+gains are recomputed along the trajectory.
+
+\begin{nb}[Caveats: what this guarantee covers]
+Having the eigenvalues of \( A_{cl}(t) \) fixed at every instant
+\emph{does not} guarantee asymptotic stability of a time-varying system.
+The guarantee holds when \( v_d \) and \( \omega_d \) are constant (straight
+lines and circles), and even then it is only \emph{local} (it comes from
+Theorem~\ref{thm:lyapunov-indirect}). Moreover \( k_2\to\infty \) as
+\( v_d\to0 \): the controller can only be used with \emph{persistent}
+trajectories, those for which the robot never stops (\( v_d\neq0 \) at
+all times).
+\end{nb}
+
+\paragraph{Back to the actual commands.}
+The actual velocity commands are recovered by plugging the feedback
+\( w=Ke \) into the input change:
+\begin{align}
+    v &= v_d\cos e_3 - w_1 = v_d\cos e_3 + k_1 e_1 \\
+    \omega &= \omega_d - w_2 = \omega_d + k_2 e_2 + k_3 e_3 .
+\end{align}
+This has exactly the feedforward-plus-feedback structure we announced: when
+the error goes to zero, \( (v,\omega)\to(v_d,\omega_d) \) and only the
+feedforward remains. The controller is \emph{static} (it has no internal
+state) and based on the state error: it needs \( v_d,\omega_d \) (computed via
+flatness), and it needs \( \theta \) both for the rotation of the error and
+for the input change.
+
+\paragraph{A globally stable variant.}
+Global stability can be obtained by replacing the linear feedback with the
+nonlinear one
+\begin{align}
+    w_1 &= -k_1(v_d,\omega_d)\,e_1 \\
+    w_2 &= -k_2\,v_d\,\frac{\sin e_3}{e_3}\,e_2 - k_3(v_d,\omega_d)\,e_3 ,
+\end{align}
+with \( k_2>0 \) constant and \( k_1,k_3 \) bounded, positive and with
+bounded derivatives. The actual inputs are recovered from the same input
+change. We do not prove this result: it relies on the Lyapunov tools of
+Section~\ref{subsec:lyapunov-tools}.
+
+\subsection{Output Error Feedback and Exact Input-Output Linearization}
+\label{subsec:io-linearization}
+
+The second family of controllers takes a different point of view. Instead of
+reproducing the whole desired state, we only look at the \emph{output} that
+we care about, the Cartesian position \( p=(x,y)^\top \), and we use the
+desired velocity \( \dot p_d \) as feedforward. No desired orientation
+\( \theta_d \) is needed. The tool is \emph{exact input-output linearization}:
+instead of approximating the system around an equilibrium, we use feedback
+to make the relation between a new input and the output \emph{exactly}
+linear.
+
+Consider a driftless system with as many inputs as outputs,
+\[
+\dot x=G(x)u, \qquad x\in\R^n,\ u\in\R^m, \qquad y=h(x)\in\R^m .
+\]
+Differentiating the output we see how the inputs act on it:
+\begin{equation}
+    \dot y=\pd{h}{x}\,\dot x=\underbrace{\pd{h}{x}G(x)}_{T(x)}\,u=T(x)\,u,
+\end{equation}
+where the \( m\times m \) matrix \( T(x) \) is called the \textbf{decoupling
+matrix}. If \( T \) is invertible we can choose the \textbf{linearizing
+feedback}
+\[
+u=T^{-1}(x)\,w \quad\Longrightarrow\quad \dot y=T(x)T^{-1}(x)\,w=w,
+\]
+and the system behaves, from the new input \( w \) to the output \( y \), as a
+simple integrator. Given a reference \( y_d(t) \), the output error
+\( e=y_d-y \) obeys \( \dot e=\dot y_d-w \). Choosing \( w \) as feedforward
+plus proportional feedback,
+\begin{equation}
+    w=\dot y_d+Ke \quad\Longrightarrow\quad \dot e=-Ke ,
+\end{equation}
+and the final control law is \( u=T^{-1}(x)\,(\dot y_d+Ke) \).
+
+\begin{nb}[Why the error dynamics is a good result]
+In the scalar case \( \dot e=-ke \) the solution is
+\( e(t)=e(0)e^{-kt} \): the error decays exponentially, and the larger
+\( k>0 \) the faster. For a matrix \( K \) the same holds if its eigenvalues
+are positive; in practice we take \( K \) diagonal with positive entries.
+Note that this works \emph{for any initial error}, not only for small ones:
+the convergence is \emph{global}, unlike the one obtained by
+approximate linearization.
+\end{nb}
+
+\subsection{Static Feedback: the Look-Ahead Point}
+\label{subsec:static-feedback}
+
+Let us apply this to the unicycle, with output \( p=(x,y)^\top \). The
+decoupling matrix is
+\[
+\begin{pmatrix}\dot x\\ \dot y\end{pmatrix}
+=\begin{pmatrix}\cos\theta&0\\ \sin\theta&0\end{pmatrix}
+\begin{pmatrix}v\\ \omega\end{pmatrix},
+\]
+which is \textbf{singular}: the input \( \omega \) does not appear in
+\( \dot p \). The reason is geometric: \( (x,y) \) is the contact point of the
+wheel, and a rotation about it does not move it. Exact linearization is
+therefore not possible for this output.
+
+The solution is to change the output slightly, so that the input-output
+map becomes invertible: we displace the output from the wheel contact point
+to a point \( B \) along the sagittal axis, at a distance \( b\neq0 \):
+\[
+\begin{pmatrix}x_B\\ y_B\end{pmatrix}
+=\begin{pmatrix}x+b\cos\theta\\ y+b\sin\theta\end{pmatrix}.
+\]
+Now a rotation does move \( B \). Differentiating,
+\[
+\begin{pmatrix}\dot x_B\\ \dot y_B\end{pmatrix}
+=\underbrace{\begin{pmatrix}
+    \cos\theta&-b\sin\theta\\ \sin\theta&b\cos\theta
+\end{pmatrix}}_{T(\theta),\ \det T=b}
+\begin{pmatrix}v\\ \omega\end{pmatrix},
+\]
+and since \( \det T=b\neq0 \) we can set
+\[
+\begin{pmatrix}v\\ \omega\end{pmatrix}=T^{-1}(\theta)
+\begin{pmatrix}w_1\\ w_2\end{pmatrix}
+=\begin{pmatrix}
+    \cos\theta&\sin\theta\\ -\dfrac{\sin\theta}{b}&\dfrac{\cos\theta}{b}
+\end{pmatrix}\begin{pmatrix}w_1\\ w_2\end{pmatrix}.
+\]
+The resulting system is
+\begin{align}
+    \dot x_B&=w_1\\
+    \dot y_B&=w_2\\
+    \dot\theta&=\frac{w_2\cos\theta-w_1\sin\theta}{b}.
+\end{align}
+The first two equations are decoupled integrators, and we obtain
+\emph{global exponential} convergence of \( (x_B,y_B) \) to the desired
+trajectory with
+\begin{align}
+    w_1&=\dot x_d+k_x(x_d-x_B)\\
+    w_2&=\dot y_d+k_y(y_d-y_B),
+\end{align}
+and \( k_x,k_y>0 \).
+
+\begin{nb}[Zero dynamics]
+We have two inputs, and we used both of them to control the two outputs
+\( x_B,y_B \). The third state, \( \theta \), is left to evolve according to
+the last equation, over which we have no direct authority: this
+uncontrolled internal behavior is called \emph{zero dynamics}. Here it is
+not a problem in itself, since the orientation must anyway evolve as
+dictated by flatness along the trajectory, but it means that this scheme
+does not regulate \( \theta \).
+\end{nb}
+
+The controller has several nice properties. The desired trajectory for
+\( B \) can be \emph{arbitrary}: in particular it may contain corners. The
+controller is static and based on the output error; it needs \( \dot p_d \)
+and \( x,y,\theta \) (for the reconstruction of \( B \) and for the input
+change). It also has two drawbacks. First, it is the point \( B \), not the
+wheel contact point, that converges to the trajectory: the contact point
+stays at distance \( b \) from it. Second, the term \( 1/b \) appears in
+\( T^{-1} \), so reducing \( b \) to reduce this error makes the steering
+velocity grow.
+
+\subsection{Dynamic Feedback}
+\label{subsec:dynamic-feedback}
+
+Instead of moving the output, we can keep the flat output \( (x,y) \) and
+obtain an invertible decoupling matrix by adding some \emph{dynamics} to the
+controller.
+
+\begin{nb}[Dynamic extension]
+The problem with \( (x,y) \) is that \( \omega \) shows up only after one more
+differentiation, while \( v \) shows up right away. The idea is to ``slow
+down'' the input \( v \): we consider \( v \) as a \emph{state} of the
+controller, obtained by integrating a new input \( a \) (the acceleration),
+\( \dot v=a \). Now both \( a \) and \( \omega \) appear in the second
+derivative of the output.
+\end{nb}
+
+With \( \dot v=a \) we differentiate the output once more:
+\begin{align}
+    \ddot x&=a\cos\theta-v\sin\theta\,\omega\\
+    \ddot y&=a\sin\theta+v\cos\theta\,\omega
+\end{align}
+and the new decoupling matrix is
+\[
+\begin{pmatrix}\ddot x\\ \ddot y\end{pmatrix}
+=\underbrace{\begin{pmatrix}
+    \cos\theta&-v\sin\theta\\ \sin\theta&v\cos\theta
+\end{pmatrix}}_{T(v,\theta),\ \det T=v}
+\begin{pmatrix}a\\ \omega\end{pmatrix}.
+\]
+It is nonsingular if \( v\neq0 \). Under this assumption,
+\[
+\begin{pmatrix}a\\ \omega\end{pmatrix}=T^{-1}(v,\theta)
+\begin{pmatrix}w_1\\ w_2\end{pmatrix}
+=\begin{pmatrix}
+    \cos\theta&\sin\theta\\ -\dfrac{\sin\theta}{v}&\dfrac{\cos\theta}{v}
+\end{pmatrix}\begin{pmatrix}w_1\\ w_2\end{pmatrix}
+\]
+gives the fully linearized system \( \ddot x=w_1,\ \ddot y=w_2 \): now we
+have two \emph{double} integrators.
+
+\begin{nb}[Double integrators and PD control]
+For a double integrator \( \ddot y=w \) a proportional feedback alone is not
+enough: \( \ddot e=-K_pe \) is a spring without friction, which oscillates
+forever. We add a term proportional to the \emph{derivative} of the error,
+which plays the role of friction:
+\[
+w=\ddot y_d+K_p\,e+K_d\,\dot e \quad\Longrightarrow\quad
+\ddot e+K_d\,\dot e+K_p\,e=0 .
+\]
+This is the standard form seen before, with \( K_p=a^2 \) and
+\( K_d=2\zeta a \): the gains can be chosen to get the desired speed and
+damping. This is a \emph{PD} (proportional-derivative) feedback plus
+feedforward.
+\end{nb}
+
+We obtain global exponential convergence of \( (x,y) \) to the desired
+trajectory with
+\begin{align}
+    w_1&=\ddot x_d+k_{p,x}(x_d-x)+k_{d,x}(\dot x_d-\dot x)\\
+    w_2&=\ddot y_d+k_{p,y}(y_d-y)+k_{d,y}(\dot y_d-\dot y)
+\end{align}
+with positive gains. Since we control the original flat output, there is
+\textbf{no zero dynamics}, and the contact point converges to the
+trajectory. The price is that the desired trajectory must be twice
+differentiable and \emph{persistent}: the inversion fails if \( v=0 \), a
+singularity that is structural for nonholonomic systems. The controller is
+\emph{dynamic} (the velocity \( v \) is the state of the compensator,
+obtained by integrating \( a \)), based on the output error; it needs
+\( \dot p_d \) and \( \ddot p_d \), \( x,y \) for the error, and \( \theta \)
+for the input change.
+
+\subsection{Comparison of the Controllers}
+\label{subsec:tracking-comparison}
+
+The three controllers have been compared in simulation while tracking a
+circle, a square and a figure eight. The outcomes reflect the theory above.
+\begin{itemize}
+    \item \textbf{Approximate linearization}: only \emph{local} stability is
+          guaranteed (and only for constant \( v_d,\omega_d \)). On the
+          circle the error goes to zero; on the square a new transient
+          appears at every corner; on the figure eight the stability
+          guarantee is lost, but the observed performance is good.
+    \item \textbf{Static input-output linearization}: the steady-state error
+          norm is equal to \( b \), because it is \( B \) that converges to
+          the trajectory. The displaced output produces a look-ahead
+          behavior at the corners of the square. Reducing \( b \) reduces
+          the error, but increases the steering velocity.
+    \item \textbf{Dynamic input-output linearization}: zero steady-state
+          error, reasonable velocities and faster transients (for example
+          at the corners of the square).
+\end{itemize}
+Table~\ref{tab:tracking-comparison} summarizes the main differences.
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\linewidth}{lXXX}
+\toprule
+ & \textbf{Approx.\ linearization} & \textbf{Static I/O} & \textbf{Dynamic I/O} \\
+\midrule
+Error used & state error \( e \) & output error (point \( B \)) & output error \( (x,y) \) \\
+Feedforward & \( v_d,\omega_d,\theta_d \) & \( \dot p_d \) & \( \dot p_d,\ddot p_d \) \\
+Stability & local & global exponential & global exponential \\
+Converges to & full state & point \( B \), not the wheel & the wheel contact point \\
+Limitation & persistent trajectories & error \( b \), \( 1/b \) in \( \omega \) & \( v\neq0 \), \( C^2 \) trajectory \\
+\bottomrule
+\end{tabularx}
+\caption{Comparison of the trajectory tracking controllers for the unicycle.}
+\label{tab:tracking-comparison}
+\end{table}
+
+\section{Regulation}
+\label{sec:regulation}
+
+Let us now address \emph{posture regulation}: we want to bring the robot from
+an initial configuration \( q_i \) to a desired configuration \( q_d \) with a
+feedback law, without any trajectory. One may ask why we cannot simply reuse
+tracking, with a trajectory that ends in \( q_d \). The answer is that none of
+the controllers of the previous section works for regulation. The controllers
+based on approximate linearization and on dynamic feedback require a
+persistent trajectory: for instance, the decoupling matrix \( T(v,\theta) \)
+is not invertible when \( v=0 \), and stopping at the destination is
+precisely what regulation asks for. The static feedback, in turn, would
+bring the point \( B \) to the destination, not the wheel contact point.
+
+There is also a deeper reason, which is a general result: nonholonomic
+systems like wheeled mobile robots do not admit \emph{universal
+controllers}, i.e.\ controllers able to stabilize arbitrary trajectories,
+whether persistent or not. Regulation and tracking really require different
+controllers. The following box explains why regulation is special.
+
+\begin{nb}[Brockett's theorem]
+Close to the desired configuration, the kinematic constraint forbids moving
+sideways: no admissible velocity points in the lateral direction. Brockett's
+theorem makes this precise: a driftless nonholonomic system with fewer inputs
+than states, like the unicycle (two inputs, three states), \emph{cannot} be
+asymptotically stabilized to a point by a smooth (in fact, even continuous)
+feedback \( u=g(q) \) that does not depend on time. Any posture regulator must
+therefore be either \emph{discontinuous} in the state or \emph{time-varying}.
+The regulator we design below is of the first kind.
+\end{nb}
+
+\subsection{Lyapunov Tools}
+\label{subsec:lyapunov-tools}
+
+The linearization tools of the previous section are of no help here: the
+linearization of the unicycle at a fixed configuration is not controllable.
+We need a way to prove convergence for the \emph{nonlinear} system. The
+standard tool is Lyapunov's direct method, which is based on an idea you
+already know from physics: energy.
+
+\begin{nb}[Lyapunov functions: a generalized energy]
+Let \( \dot x=f(x) \) be the closed-loop system, with equilibrium
+\( x=0 \). A \emph{Lyapunov function} is a scalar function \( V(x) \) that plays
+the role of an energy: a bowl with its minimum at the equilibrium, like a
+marble that can roll in it. We say that \( V \) is \emph{positive definite} if
+\( V(0)=0 \) and \( V(x)>0 \) for all \( x\neq0 \), and \emph{positive
+semi-definite} if \( V\ge0 \) but \( V \) is allowed to vanish at other points
+too. What matters is how \( V \) changes \emph{along the trajectories} of the
+system, i.e.\ its time derivative \( \dot V=\pd{V}{x}f(x) \). If the energy
+never increases, the marble cannot climb out of the bowl; if it strictly
+decreases, it ends up at the bottom. The great advantage is that we never
+need to solve the differential equation.
+\end{nb}
+
+\begin{theorem}[Lyapunov stability]
+\label{thm:lyapunov-direct}
+Consider the closed-loop system \( \dot x=f(x) \) with equilibrium
+\( x=0 \), and let \( V(x) \) be a positive definite function.
+\begin{itemize}
+    \item If \( \dot V \) is negative definite, the equilibrium is
+          asymptotically stable.
+    \item If \( \dot V \) is negative semi-definite, the equilibrium is stable
+          (not necessarily asymptotically).
+\end{itemize}
+\end{theorem}
+Often, as we will see, the best we can obtain is a \( \dot V \) that is only
+negative semi-definite: it vanishes on a whole set of states, not only at
+the equilibrium. In this case the following result helps.
+
+\begin{lemma}[Barbalat]
+\label{lem:barbalat}
+Let \( V \) be a positive semi-definite function of the state, with
+\( \dot V \) negative semi-definite. If \( \ddot V \) is bounded, then
+\( \dot V(t)\to0 \) as \( t\to\infty \), and \( V \) converges to a limit
+\( V_\infty\in[0,+\infty) \).
+\end{lemma}
+
+\begin{nb}[Intuition behind Barbalat's lemma]
+If \( V \) never increases and is bounded below by zero, it certainly
+converges to some limit. But this alone does not imply that its derivative
+\( \dot V \) goes to zero: a function can converge while its derivative keeps
+producing narrower and narrower spikes. The hypothesis that \( \ddot V \) is
+bounded rules the spikes out, because it says that \( \dot V \) cannot change
+too abruptly. Then \( \dot V \) must tend to zero. We will use it this way:
+if \( \dot V \) is a negative square, \( \dot V=-(\cdots)^2 \), then
+\( \dot V\to0 \) tells us that the quantity inside the square goes to zero.
+\end{nb}
+
+\subsection{Regulation of the Cartesian Position}
+\label{subsec:cartesian-regulation}
+
+We start with a \emph{partial} controller, which brings the robot to a
+desired Cartesian position regardless of the orientation \( \theta \). Without
+loss of generality the desired position is the origin (it can always be
+brought there by a coordinate change), so the Cartesian error is
+\[
+e_p=\begin{pmatrix}x_d\\ y_d\end{pmatrix}-\begin{pmatrix}x\\ y\end{pmatrix}
+=\begin{pmatrix}-x\\ -y\end{pmatrix}.
+\]
+Let \( n=(\cos\theta,\ \sin\theta)^\top \) be the unit vector along the sagittal
+axis and \( n^\perp=(-\sin\theta,\ \cos\theta)^\top \) the lateral one. The
+projection of the error on the sagittal axis is
+\[
+e_p^\top n=-x\cos\theta-y\sin\theta ,
+\]
+and the \textbf{pointing error} \( \gamma \), the angle between the heading of
+the robot and the direction of the goal, is
+\[
+\gamma=\text{atan2}(y,x)+\pi-\theta ,
+\]
+taken in \( (-\pi,\pi] \). Both are shown in Figure~\ref{fig:cartesian-error}.
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.8\linewidth]{images/cartesian_error_1.eps}
+    \caption{Cartesian error, its projection on the sagittal axis and the
+    pointing error.}
+    \label{fig:cartesian-error}
+\end{figure}
+\begin{definition}[Unicycle regulation law (Cartesian position)]
+\label{def:cartesian-regulation}
+Let \( k_1,k_2>0 \). Then
+\begin{align}
+    v&=-k_1(x\cos\theta+y\sin\theta)=k_1\,e_p^\top n\\
+    \omega&=k_2\,\gamma .
+\end{align}
+\end{definition}
+The geometric interpretation is simple. The linear velocity \( v \) is
+proportional to the projection of the error on the sagittal axis: the robot
+moves forward if the goal is ahead of it, and backward if the goal is behind
+it. The angular velocity \( \omega \) is proportional to the pointing error:
+the robot turns to face the goal.
+
+\paragraph{Why it works.}
+We prove that the law drives the robot to the origin with Lyapunov's method.
+A natural choice is the squared distance from the goal,
+\[
+V=\tfrac12(x^2+y^2)\ \ge 0 .
+\]
+Note that \( V \) is only positive \emph{semi}-definite: it is zero for
+\( x=y=0 \) whatever the value of \( \theta \), so there are infinitely many
+configurations where it vanishes. Its time derivative along the trajectories
+of the closed-loop system is
+\[
+\dot V=x\dot x+y\dot y=v\,(x\cos\theta+y\sin\theta)
+=-k_1(x\cos\theta+y\sin\theta)^2=-k_1(e_p^\top n)^2\le0,
+\]
+where we used the kinematic model and, in the last step, the law for \( v \).
+So the distance never increases, but \( \dot V \) is only semi-definite
+(it vanishes for \( e_p^\top n=0 \), not only for \( e_p=0 \)), and we need
+Barbalat's lemma. We must show that \( \ddot V \) is bounded.
+\begin{proposition}
+\label{prop:ddotV}
+\( \ddot V \) is bounded.
+\end{proposition}
+\begin{proof}
+Differentiating \( \dot V=-k_1(x\cos\theta+y\sin\theta)^2 \) we get
+\[
+\ddot V=-2k_1(x\cos\theta+y\sin\theta)\,\frac{d}{dt}(x\cos\theta+y\sin\theta).
+\]
+By the kinematic model, \( \dot x\cos\theta+\dot y\sin\theta=v \), hence
+\[
+\frac{d}{dt}(x\cos\theta+y\sin\theta)=v+\omega\,(y\cos\theta-x\sin\theta).
+\]
+Using \( e_p^\top n=-(x\cos\theta+y\sin\theta) \),
+\( e_p^\top n^\perp=x\sin\theta-y\cos\theta \) and the control law,
+\begin{equation}
+\label{eq:ddotV}
+\ddot V=2k_1^2\,(e_p^\top n)^2-2k_1k_2\,\gamma\,(e_p^\top n)(e_p^\top n^\perp).
+\end{equation}
+Since \( V=\tfrac12\|e_p\|^2 \) never increases, \( \|e_p(t)\|\le\|e_p(0)\| \)
+for all \( t \): the error is bounded, hence so are \( e_p^\top n \) and
+\( e_p^\top n^\perp \). The pointing error is bounded too, \( |\gamma|\le\pi \).
+Every term of~\eqref{eq:ddotV} is bounded, and so is \( \ddot V \).
+\end{proof}
+By Barbalat's lemma, \( \dot V\to0 \), i.e.\ \( e_p^\top n\to0 \). This can
+happen in two ways: either \( e_p=0 \), and then the position is correctly
+regulated, or \( e_p\neq0 \) is orthogonal to \( n \). The second case
+cannot persist. If \( e_p \) is orthogonal to the heading, then
+\( \gamma=\pm\pi/2 \) and \( \omega=\pm k_2\pi/2\neq0 \): the robot is rotating,
+so \( n \) changes and \( e_p^\top n \) cannot stay zero. Hence the only possible
+steady state is \( e_p=0 \): the robot reaches the goal position, with an
+orientation that is not controlled. Figure~\ref{fig:regulation-sim1} shows a
+simulation.
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.7\linewidth]{images/regulation_simulation.png}
+    \caption{Simulations of the unicycle under the regulation law for the
+    Cartesian position.}
+    \label{fig:regulation-sim1}
+\end{figure}
+
+\subsection{Regulation of the Whole Configuration}
+\label{subsec:posture-regulation}
+
+To reach also a desired orientation we change the point of view and work in
+\emph{polar coordinates} centered at the goal: instead of \( (x,y,\theta) \) we
+describe the robot with the distance from the goal and two angles,
+\begin{align}
+    \rho&=\sqrt{x^2+y^2}\\
+    \gamma&=\text{atan2}(y,x)+\pi-\theta\\
+    \delta&=\gamma+\theta ,
+\end{align}
+as in Figure~\ref{fig:polar-coordinates}: \( \rho \) is the distance from the
+goal, \( \gamma \) the angle between the sagittal axis and the error
+vector, \( \delta \) the angle between the error vector and the horizontal
+axis. The three variables are all zero exactly when the robot is at the goal
+with the desired orientation, so we want \( (\rho,\gamma,\delta)\to0 \).
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.3\linewidth]{images/polar_coord.eps}
+    \caption{Polar coordinates \( (\rho,\gamma,\delta) \).}
+    \label{fig:polar-coordinates}
+\end{figure}
+
+\paragraph{The model in polar coordinates.}
+Let \( \beta=\text{atan2}(y,x) \) be the direction from the goal to the
+robot, so that \( x=\rho\cos\beta \), \( y=\rho\sin\beta \), and
+\( \gamma=\beta+\pi-\theta \), \( \delta=\beta+\pi \). Then
+\[
+\dot\rho=\frac{x\dot x+y\dot y}{\rho}=\frac{v}{\rho}(x\cos\theta+y\sin\theta)
+=v\cos(\beta-\theta)=-v\cos\gamma,
+\]
+because \( \beta-\theta=\gamma-\pi \). Similarly
+\[
+\dot\beta=\frac{x\dot y-y\dot x}{\rho^2}=\frac{v}{\rho}\sin(\theta-\beta)
+=\frac{v}{\rho}\sin\gamma,
+\]
+and therefore \( \dot\gamma=\dot\beta-\dot\theta=\frac{\sin\gamma}{\rho}v-\omega \).
+Finally \( \dot\delta=\dot\gamma+\dot\theta=\frac{\sin\gamma}{\rho}v \). The
+unicycle in polar coordinates is
+\begin{align}
+    \dot\rho&=-v\cos\gamma \label{eq:polar1}\\
+    \dot\gamma&=\frac{\sin\gamma}{\rho}v-\omega \label{eq:polar2}\\
+    \dot\delta&=\frac{\sin\gamma}{\rho}v . \label{eq:polar3}
+\end{align}
+
+\paragraph{Designing the control law.}
+In the previous subsection we first proposed a control law and then proved
+that it works. Now we proceed the other way around: we pick a Lyapunov
+candidate and \emph{design} \( v \) and \( \omega \) so that \( \dot V \) has the
+sign we want. Consider
+\[
+V=\tfrac12(\rho^2+\gamma^2+\delta^2)\ \ge0 ,
+\]
+which, unlike before, is positive definite: it vanishes only at
+\( \rho=\gamma=\delta=0 \). Its derivative, using~\eqref{eq:polar1}--\eqref{eq:polar3}, is
+\[
+\dot V=\rho\dot\rho+\gamma\dot\gamma+\delta\dot\delta
+=-\rho\,v\cos\gamma+v\,\frac{\sin\gamma}{\rho}(\gamma+\delta)-\gamma\,\omega .
+\]
+The inputs appear explicitly, so we can use them to shape \( \dot V \). First,
+we make the first term negative with
+\( v=k_1\rho\cos\gamma \):
+\[
+\dot V=\underbrace{-k_1\rho^2\cos^2\gamma}_{\le0}
++k_1\sin\gamma\cos\gamma\,(\gamma+\delta)-\gamma\,\omega .
+\]
+Then we choose \( \omega=k_2\gamma+\alpha \), with \( \alpha \) still to be
+decided:
+\[
+\dot V=\underbrace{-k_1\rho^2\cos^2\gamma}_{\le0}
+\underbrace{-k_2\gamma^2}_{\le0}
++\textcolor{myred}{k_1\sin\gamma\cos\gamma\,(\gamma+\delta)-\gamma\,\alpha} .
+\]
+The red terms have no definite sign, so we use \( \alpha \) to cancel them:
+\( \alpha=k_1\frac{\sin\gamma\cos\gamma}{\gamma}(\gamma+\delta) \). What remains is
+\[
+\dot V=-k_1\rho^2\cos^2\gamma-k_2\gamma^2\le0 .
+\]
+\begin{definition}[Unicycle regulation law (whole configuration)]
+\label{def:posture-regulation}
+Let \( k_1,k_2>0 \). Then
+\begin{align}
+    v&=k_1\,\rho\cos\gamma\\
+    \omega&=k_2\,\gamma+k_1\,\frac{\sin\gamma\cos\gamma}{\gamma}\,(\gamma+\delta).
+\end{align}
+\end{definition}
+(The ratio \( \sin\gamma/\gamma \) tends to \( 1 \) for \( \gamma\to0 \), so
+the law is well defined there.)
+
+\paragraph{Convergence.}
+The derivative \( \dot V \) is negative semi-definite: it vanishes on the
+whole line \( \rho=\gamma=0 \), for every \( \delta \). So again we need
+Barbalat's lemma. It can be shown (proof omitted) that \( \ddot V \) is
+bounded, hence \( \dot V\to0 \), which forces \( \gamma\to0 \) and
+\( \rho\cos\gamma\to0 \), hence \( \rho\to0 \). What about \( \delta \)? In
+closed loop, equations~\eqref{eq:polar2}--\eqref{eq:polar3} become
+\[
+\dot\gamma=-k_2\gamma-k_1\frac{\sin\gamma\cos\gamma}{\gamma}\,\delta,
+\qquad
+\dot\delta=k_1\sin\gamma\cos\gamma .
+\]
+Since \( \gamma\to0 \), a second application of the same argument gives
+\( \dot\gamma\to0 \) and, because the coefficient of \( \delta \) tends to
+\( k_1\neq0 \), also \( \delta\to0 \) (we omit the details). So
+\( (\rho,\gamma,\delta)\to0 \): the robot reaches the goal position with the desired
+orientation. Figure~\ref{fig:regulation-sim2} shows a simulation.
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.7\linewidth]{images/regulation_simulation2.png}
+    \caption{Simulations of the unicycle under the regulation law for the
+    whole configuration.}
+    \label{fig:regulation-sim2}
+\end{figure}
+
+\begin{nb}[Consistency with Brockett's theorem]
+Notice that the factor \( 1/\rho \) in the model cancels in closed loop,
+since \( v \) is proportional to \( \rho \). However, the law is expressed in
+polar coordinates, which are singular at \( \rho=0 \) (the angles are not
+defined at the goal itself), so as a function of \( (x,y,\theta) \) it is
+\emph{discontinuous} at the goal, as Brockett's theorem requires for a
+time-invariant regulator. The singularity is harmless because the goal is
+reached only asymptotically, as \( t\to\infty \).
+\end{nb}
+
+\section{Takeaways}
+\label{sec:motion-control-takeaways}
+
+\begin{enumerate}
+    \item For wheeled mobile robots we design the controller on the
+          kinematic model, taking \( (v,\omega) \) as inputs; low-level
+          loops take care of the dynamics.
+    \item Controllers have a \textbf{feedforward} part (the plan) and a
+          \textbf{feedback} part (a correction proportional to the error).
+    \item \textbf{Trajectory tracking} via approximate linearization
+          expresses the error in the robot frame, linearizes its dynamics
+          and places the poles; the guarantee is local, and it requires
+          persistent trajectories.
+    \item \textbf{Exact input-output linearization} makes the map from a
+          new input to the output an integrator. For the position of the
+          unicycle the decoupling matrix is singular: we displace the
+          output to a point \( B \) (static feedback, with zero dynamics and
+          steady-state error \( b \)) or we add an integrator on \( v \)
+          (dynamic feedback, no zero dynamics but \( v\neq0 \) required).
+    \item \textbf{Regulation} cannot be solved with the tracking
+          controllers, and by Brockett's theorem it cannot be solved by a
+          smooth time-invariant feedback.
+    \item Convergence of the regulators is proved with \textbf{Lyapunov
+          functions} and \textbf{Barbalat's lemma}, which handles the
+          common case where \( \dot V \) is only negative semi-definite.
+    \item The regulator for the whole configuration is designed in
+          \textbf{polar coordinates}, choosing \( v \) and \( \omega \) so that
+          \( \dot V=-k_1\rho^2\cos^2\gamma-k_2\gamma^2\le0 \).
+\end{enumerate}

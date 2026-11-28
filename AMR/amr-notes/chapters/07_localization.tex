@@ -1,0 +1,549 @@
+\chapter{Localization}
+\label{ch:localization}
+
+All the planning and control techniques seen so far assume that the
+configuration \( q \) of the robot is known at every instant. In
+practice this is false: the robot must \emph{estimate} \( q \) from
+sensor data, in real time. This is the problem of \textbf{localization}.
+
+The chapter is organized in two parts. The first part introduces
+\emph{odometric localization}, the simplest estimator, which integrates
+the kinematic model using only proprioceptive sensors (wheel encoders).
+It is simple but fundamentally flawed: its error grows without bound,
+a phenomenon called \emph{odometric drift}. The second part introduces
+the tools that fix this: the \emph{Kalman filter} and its nonlinear
+extension, the \emph{extended Kalman filter} (EKF), which fuse
+proprioceptive and exteroceptive measurements to keep the error bounded.
+The chapter closes with the application of the EKF to the problem of
+\emph{landmark-based localization} and to its natural extension,
+\emph{SLAM} (Simultaneous Localization and Mapping).
+
+\section{Odometric Localization}
+\label{sec:odometric-localization}
+
+The encoders of a mobile robot are \emph{incremental}: they measure the
+rotation of the wheels, not the absolute pose of the robot.
+\emph{Localization} is the procedure of estimating the robot
+configuration \( q \) in real time from these measurements.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.7\linewidth]{images/localization.eps}
+    \caption{The localization block in the control loop.}
+    \label{fig:localization-block}
+\end{figure}
+
+The first idea is to integrate the kinematic model
+\( \dot{q} = f(q, u) \) over time, using the encoder readings to
+reconstruct the actual displacement. This is called \emph{odometric
+localization} or \emph{dead reckoning}.
+
+\subsection{Digital Control and Sampling}
+\label{subsec:sampling}
+
+Low-level control loops in physical robots are implemented digitally:
+the control inputs are updated at a fixed frequency, with sampling
+interval \( T_s = t_{k+1} - t_k \). During each interval, the input is
+assumed constant. Under constant inputs \( v_k, \omega_k \), a unicycle
+moves along a circular arc of radius \( R = v_k / \omega_k \) (a
+straight line segment if \( \omega_k = 0 \)).
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.45\linewidth]{images/constant_inputs.eps}
+    \caption{Arc of a circle traced during the sampling interval.}
+    \label{fig:constant-inputs}
+\end{figure}
+
+\subsection{Kinematic Integration Methods}
+\label{subsec:integration-methods}
+
+Integrating the kinematic model over a sampling interval gives
+\[
+q_{k+1} = q_k + \int_{t_k}^{t_{k+1}} f(q(t), u(t)) \, dt.
+\]
+Depending on how the integrand is approximated, we obtain different
+schemes.
+
+\paragraph{Euler integration.}
+The simplest method assumes \( f(q, u) \) constant over the interval:
+\[
+q_{k+1} = q_k + f(q_k, u_k) \, T_s.
+\]
+For the unicycle,
+\begin{align}
+    x_{k+1} &= x_k + v_k T_s \cos\theta_k, \\
+    y_{k+1} &= y_k + v_k T_s \sin\theta_k, \\
+    \theta_{k+1} &= \theta_k + \omega_k T_s.
+\end{align}
+The update of \( \theta \) is exact, but \( x \) and \( y \) are
+approximated: the robot is assumed to move along a straight line,
+whereas it moves along an arc.
+
+\paragraph{Runge-Kutta integration.}
+A more accurate method uses the average orientation over the interval:
+\begin{align}
+    x_{k+1} &= x_k + v_k T_s \cos\left(\theta_k + \tfrac{\omega_k T_s}{2}\right), \\
+    y_{k+1} &= y_k + v_k T_s \sin\left(\theta_k + \tfrac{\omega_k T_s}{2}\right), \\
+    \theta_{k+1} &= \theta_k + \omega_k T_s.
+\end{align}
+The error is smaller than with Euler, but the update is still
+approximate.
+
+\paragraph{Exact integration.}
+For the unicycle, the integral can be computed analytically:
+\begin{align}
+    x_{k+1} &= x_k + \frac{v_k}{\omega_k}
+               \big( \sin(\theta_k + \omega_k T_s) - \sin\theta_k \big), \\
+    y_{k+1} &= y_k - \frac{v_k}{\omega_k}
+               \big( \cos(\theta_k + \omega_k T_s) - \cos\theta_k \big), \\
+    \theta_{k+1} &= \theta_k + \omega_k T_s.
+\end{align}
+For \( \omega_k \to 0 \), the expressions reduce to the Euler update.
+In practice, conditional instructions are needed to avoid numerical
+issues when \( \omega_k \approx 0 \), so Euler integration is often
+preferred, together with sensor-based corrections.
+
+\subsection{From Commanded Inputs to Encoder Readings}
+\label{subsec:encoder-readings}
+
+The integration methods above use the \emph{commanded} inputs
+\( v_k, \omega_k \). In reality, no actuator is ideal: the robot does
+not track the commanded velocities instantly. Instead of the nominal
+inputs, we use the \emph{actual} displacement reconstructed from the
+encoders. Let
+\[
+\Delta s = v_k T_s, \qquad \Delta \theta = \omega_k T_s.
+\]
+For a differential-drive robot, the encoders measure the total rotations
+of the right and left wheels, \( \Delta\phi_R \) and \( \Delta\phi_L \).
+The displacement and the orientation change are then
+\[
+\Delta s = \frac{r}{2} (\Delta\phi_R + \Delta\phi_L), \qquad
+\Delta \theta = \frac{r}{d} (\Delta\phi_R - \Delta\phi_L),
+\]
+where \( r \) is the wheel radius and \( d \) the distance between the
+wheels.
+
+\subsection{Odometric Drift}
+\label{subsec:odometric-drift}
+
+Odometric localization is simple, but fundamentally flawed: its error
+grows without bound. This is \emph{odometric drift}. The sources are:
+
+\begin{itemize}
+    \item \textbf{Model perturbations (non-systematic)}: wheel slippage
+          on low-friction terrain, where the wheels rotate without the
+          vehicle moving. Unpredictable.
+    \item \textbf{Model uncertainties (systematic)}: parameter errors,
+          such as unequal wheel radii or an imprecise wheelbase \( d \).
+          Deterministic, and in principle correctable by calibration.
+    \item \textbf{Numerical errors}: truncation errors from the
+          integration scheme.
+\end{itemize}
+
+The consequence is that odometry alone is not reliable over long
+trajectories. To bound the error, proprioceptive odometry must be fused
+with exteroceptive measurements (LiDAR, cameras, GPS) that periodically
+correct the estimate. The tool to perform this fusion is the Kalman
+filter.
+
+\section{Kalman Filter}
+\label{sec:kalman-filter}
+
+The Kalman filter is the optimal linear estimator for a system with
+Gaussian noise. Instead of maintaining a single hypothesis on the
+state, it maintains a \emph{probability distribution} over the state,
+represented by a mean \( \hat{x} \) and a covariance \( P \). The
+filter alternates two steps: \emph{prediction} (propagate the
+distribution through the model) and \emph{correction} (use the
+measurement to shrink the uncertainty).
+
+\begin{nb}[{Why a distribution,} not a single estimate]
+A single estimate \( \hat{x} \) gives no information about how
+confident we are. Two estimates can have the same mean but very
+different uncertainty: one could be accurate to a millimeter, the other
+to a meter. The covariance \( P \) encodes this. In a Gaussian
+distribution, \( P \) is the covariance matrix: its eigenvalues are
+proportional to the squared lengths of the principal axes of the
+uncertainty ellipsoid, and its eigenvectors give the directions of those
+axes. The Kalman filter propagates \emph{both} the mean and the
+covariance, and the correction step shrinks the covariance using the
+information from the measurement. This is why it is called a
+\emph{probabilistic} estimator: it reasons about uncertainty, not just
+about point estimates.
+\end{nb}
+
+\subsection{Probability Recap}
+\label{subsec:probability-recap}
+
+Let \( X \) be a random variable over \( \mathbb{R}^n \) with density
+\( f_X(x) \). The \textbf{expected value} is
+\[
+\mathbb{E}(X) = \bar{X} = \int_{\mathbb{R}^n} x f_X(x) \, dx,
+\]
+and the \textbf{covariance matrix} is
+\[
+P_X = \mathbb{E}\left( (X - \bar{X})(X - \bar{X})^\top \right).
+\]
+A \textbf{multivariate Gaussian} distribution has density
+\[
+f_X(x) = \frac{1}{\sqrt{(2\pi)^n \det P_X}}
+\exp\left( -\frac{1}{2} (x - \bar{X})^\top P_X^{-1} (x - \bar{X}) \right).
+\]
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.4\linewidth]{images/gaussian.eps}
+    \caption{A multivariate Gaussian. The level sets are ellipsoids
+    described by the covariance matrix.}
+    \label{fig:gaussian}
+\end{figure}
+
+\subsection{Zero-Noise Kalman Filter}
+\label{subsec:zero-noise-kf}
+
+Consider a linear discrete-time system
+\begin{align}
+    x_{k+1} &= A_k x_k + B_k u_k, \\
+    y_k &= C_k x_k.
+\end{align}
+The estimate \( \hat{x}_k \) is updated in two steps.
+
+\paragraph{Prediction.}
+Propagate the estimate through the model:
+\[
+\hat{x}_{k+1|k} = A_k \hat{x}_k + B_k u_k.
+\]
+
+\paragraph{Correction.}
+Use the measurement to correct the prediction. The corrected estimate
+must satisfy the measurement equation:
+\[
+C_{k+1} (\hat{x}_{k+1|k} + \Delta x) = y_{k+1}.
+\]
+There are infinitely many corrections \( \Delta x \) that satisfy this
+equation; we choose the one with minimum norm, given by the
+pseudo-inverse:
+\[
+\Delta x = C_{k+1}^\# (y_{k+1} - C_{k+1} \hat{x}_{k+1|k}) = C_{k+1}^\# \nu_{k+1}.
+\]
+The term \( \nu_{k+1} = y_{k+1} - C_{k+1} \hat{x}_{k+1|k} \) is called
+the \textbf{innovation}.
+
+\begin{nb}[Pseudo-inverse and minimum norm]
+The equation \( C \Delta x = \nu \) has infinitely many solutions when
+\( C \) has more columns than rows (which is the case here, since
+\( n > m \)). The pseudo-inverse \( C^\# = C^\top (C C^\top)^{-1} \)
+picks the solution with the smallest Euclidean norm. Geometrically: of
+all points in the affine subspace \( \{ \Delta x : C \Delta x = \nu \} \),
+it chooses the one closest to the origin.
+
+In the Kalman filter, this choice has a precise meaning: it is the
+\emph{least-squares} correction that satisfies the measurement exactly,
+with the smallest possible change to the predicted state. It is the
+natural choice when we have no reason to prefer one correction over
+another.
+\end{nb}
+
+\subsection{Noise on the Dynamics}
+\label{subsec:noise-dynamics}
+
+Now assume the dynamics are affected by zero-mean Gaussian noise
+\( v_k \sim \mathcal{N}(0, V_k) \):
+\[
+x_{k+1} = A_k x_k + B_k u_k + v_k.
+\]
+The state is no longer a single value but a distribution
+\( \mathcal{N}(\hat{x}_k, P_k) \).
+
+\paragraph{Prediction.}
+The mean is propagated as before:
+\[
+\hat{x}_{k+1|k} = A_k \hat{x}_k + B_k u_k.
+\]
+The covariance is propagated as
+\[
+P_{k+1|k} = A_k P_k A_k^\top + V_k.
+\]
+The interpretation is important: \( A_k P_k A_k^\top \) represents the
+uncertainty inherited from the previous step, stretched and rotated by
+the dynamics; \( V_k \) is the new uncertainty added by the noise. At
+each step, the uncertainty tends to grow.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.5\linewidth]{images/step_KF.eps}
+    \caption{Propagation of the covariance ellipsoid through the
+    prediction step.}
+    \label{fig:covariance-propagation}
+\end{figure}
+
+\paragraph{Correction.}
+The correction is no longer minimum-norm, but \emph{maximum
+likelihood}: we choose the correction \( \Delta x \) that maximizes the
+density of the predicted Gaussian, subject to the measurement equation.
+The solution uses the \emph{weighted pseudo-inverse}:
+\[
+\Delta x = C_{k+1,M}^\# \, \nu_{k+1}
+= P_{k+1|k} C_{k+1}^\top (C_{k+1} P_{k+1|k} C_{k+1}^\top)^{-1} \, \nu_{k+1}.
+\]
+The corrected mean and covariance are
+\begin{align}
+    \hat{x}_{k+1} &= \hat{x}_{k+1|k} + C_{k+1,M}^\# \nu_{k+1}, \\
+    P_{k+1} &= P_{k+1|k} - C_{k+1,M}^\# C_{k+1} P_{k+1|k}.
+\end{align}
+
+\begin{nb}[Maximum likelihood: why the correction is no longer minimum-norm]
+When there is no noise, any correction that satisfies the measurement
+equation is equally valid, so the minimum-norm one is a natural choice.
+When there is noise, the predicted Gaussian tells us which corrections
+are more plausible: the ones closer to the predicted mean. Maximizing
+the likelihood means finding the most probable correction, not the
+smallest one.
+
+The weighted pseudo-inverse implements exactly this: it weights the
+correction by the inverse of the covariance \( P_{k+1|k}^{-1} \). If a
+direction has high uncertainty, the filter is more willing to correct
+along it; if it has low uncertainty, the filter trusts the prediction
+and corrects less. This is the core idea of the Kalman filter: the
+correction is proportional to how much we trust the measurement versus
+how much we trust the prediction.
+\end{nb}
+
+\subsection{Complete Kalman Filter}
+\label{subsec:complete-kf}
+
+Finally, add noise to the measurement as well:
+\[
+y_k = C_k x_k + w_k, \qquad w_k \sim \mathcal{N}(0, W_k).
+\]
+The prediction is unchanged. The correction uses the \textbf{Kalman
+gain}:
+\[
+R_{k+1} = P_{k+1|k} C_{k+1}^\top (C_{k+1} P_{k+1|k} C_{k+1}^\top + W_{k+1})^{-1}.
+\]
+The corrected mean and covariance are
+\begin{align}
+    \hat{x}_{k+1} &= \hat{x}_{k+1|k} + R_{k+1} \nu_{k+1}, \\
+    P_{k+1} &= P_{k+1|k} - R_{k+1} C_{k+1} P_{k+1|k}.
+\end{align}
+
+\begin{nb}[The Kalman gain: balancing prediction and measurement]
+The gain \( R_{k+1} \) decides how much to trust the measurement versus
+the prediction. Its value depends on two covariances:
+\begin{itemize}
+    \item \( P_{k+1|k} \) (uncertainty of the prediction);
+    \item \( W_{k+1} \) (uncertainty of the measurement).
+\end{itemize}
+If \( P_{k+1|k} \) is large compared to \( W_{k+1} \), the prediction is
+unreliable and the gain is large: the filter corrects strongly toward
+the measurement. If \( P_{k+1|k} \) is small compared to \( W_{k+1} \),
+the measurement is noisy and the gain is small: the filter trusts the
+prediction.
+
+This is the mathematical formalization of a very intuitive idea: when
+your GPS is noisy, trust your odometry; when your odometry has drifted
+for a long time, trust your GPS. The Kalman gain does this automatically
+at every step, with no manual tuning (only the covariances \( V \) and
+\( W \) need to be set, based on sensor characteristics).
+\end{nb}
+
+The complete Kalman filter is summarized by the two-step recursion:
+\begin{itemize}
+    \item \textbf{Prediction}:
+          \( \hat{x}_{k+1|k} = A_k \hat{x}_k + B_k u_k \),
+          \( P_{k+1|k} = A_k P_k A_k^\top + V_k \).
+    \item \textbf{Correction}:
+          \( \hat{x}_{k+1} = \hat{x}_{k+1|k} + R_{k+1} \nu_{k+1} \),
+          \( P_{k+1} = P_{k+1|k} - R_{k+1} C_{k+1} P_{k+1|k} \).
+\end{itemize}
+The filter is optimal in the mean-squared-error sense: at each step it
+minimizes \( \mathbb{E}(\|x_{k+1} - \hat{x}_{k+1}\|^2) \). Notice that
+the gain \( R_k \) does not depend on the measurements, so the sequence
+\( \{R_1, R_2, \dots\} \) can be precomputed.
+
+\section{Extended Kalman Filter}
+\label{sec:ekf}
+
+The kinematic models of mobile robots are nonlinear:
+\[
+\begin{cases}
+    x_{k+1} = f_k(x_k, u_k) + v_k, \\
+    y_k = h_k(x_k) + w_k.
+\end{cases}
+\]
+The EKF handles this by linearizing the model around the current
+estimate \( \hat{x}_k \):
+\[
+F_k = \left. \frac{\partial f_k}{\partial x} \right|_{x = \hat{x}_k},
+\qquad
+H_{k+1} = \left. \frac{\partial h_{k+1}}{\partial x} \right|_{x = \hat{x}_{k+1|k}}.
+\]
+The EKF is then the Kalman filter applied to the linearized system:
+\begin{itemize}
+    \item \textbf{Prediction}:
+          \( \hat{x}_{k+1|k} = f_k(\hat{x}_k, u_k) \),
+          \( P_{k+1|k} = F_k P_k F_k^\top + V_k \).
+    \item \textbf{Correction}:
+          \( \hat{x}_{k+1} = \hat{x}_{k+1|k} + R_{k+1} \nu_{k+1} \),
+          \( P_{k+1} = P_{k+1|k} - R_{k+1} H_{k+1} P_{k+1|k} \),
+\end{itemize}
+with Kalman gain
+\[
+R_{k+1} = P_{k+1|k} H_{k+1}^\top
+(H_{k+1} P_{k+1|k} H_{k+1}^\top + W_{k+1})^{-1}.
+\]
+
+\begin{nb}[Why linearize? The Jacobian reappears]
+The Kalman filter requires linear models, but the robot's kinematics are
+nonlinear. The EKF fixes this by replacing the nonlinear model with its
+first-order Taylor expansion around the current estimate. The Jacobians
+\( F_k \) and \( H_{k+1} \) are exactly the same objects you encountered
+in the chapter on mobile manipulators: matrices of partial derivatives
+that locally approximate the function as linear.
+
+The approximation is valid only if the nonlinearity is mild over the
+uncertainty region. If the uncertainty is large (e.g.\ the robot has not
+been localized for a long time), the linearization can be poor, and the
+EKF can diverge. This is the main weakness of the EKF, and the reason
+why more sophisticated filters (UKF, particle filters) exist. For the
+purposes of this course, the EKF is sufficient.
+
+\end{nb}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{images/KF_blochscheme.eps}
+    \caption{Block scheme of the extended Kalman filter.}
+    \label{fig:ekf-blockscheme}
+\end{figure}
+
+\section{Landmark-Based Localization and SLAM}
+\label{sec:slam}
+
+The EKF can be applied to a concrete localization problem: a robot
+equipped with a sensor that measures the \emph{range} (distance) and
+\emph{bearing} (angle) to a set of \textbf{landmarks}. Landmarks are
+point-wise features, either artificial (e.g.\ AprilTags) or natural
+(e.g.\ corners in a LiDAR scan). The positions of the landmarks may be
+known in advance, or may need to be estimated.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.4\linewidth]{images/landmarks.png}
+    \caption{A robot observing landmarks with range and bearing
+    measurements.}
+    \label{fig:landmarks}
+\end{figure}
+
+\subsection{Landmark-Based Localization}
+\label{subsec:landmark-localization}
+
+If the map of the landmarks is known, the state is just the robot pose:
+\( x = (x, y, \theta)^\top \). The measurement model is
+\[
+\begin{pmatrix} r_i \\ \phi_i \end{pmatrix}
+=
+\begin{pmatrix}
+    \sqrt{(x_{l_i} - x)^2 + (y_{l_i} - y)^2} \\
+    \operatorname{atan2}(y_{l_i} - y, x_{l_i} - x) - \theta
+\end{pmatrix}
++ w_i,
+\]
+where \( (x_{l_i}, y_{l_i}) \) is the known position of the \( i \)-th
+landmark. The EKF propagates the pose with the odometric model and
+corrects it with the range/bearing measurements. The result is a
+localization that does not drift, because the landmarks provide
+absolute references.
+
+\subsection{EKF-SLAM}
+\label{subsec:ekf-slam}
+
+If the map is \emph{not} known, the robot must estimate both its pose
+and the landmark positions. This is \textbf{SLAM} (Simultaneous
+Localization and Mapping). The state vector is enlarged:
+\[
+x = \begin{pmatrix}
+    x, y, \theta, &
+    m_{1x}, m_{1y}, &
+    \dots, &
+    m_{Nx}, m_{Ny}
+\end{pmatrix}^\top,
+\]
+where \( N \) is the number of landmarks. The covariance matrix \( P \)
+is correspondingly larger, and its off-diagonal blocks encode the
+\emph{correlations} between the robot pose and the landmark positions:
+\[
+P = \begin{pmatrix}
+    P_{rr} & P_{rm} \\
+    P_{mr} & P_{mm}
+\end{pmatrix}.
+\]
+This correlation structure is the key: when the robot observes a
+landmark, it updates both its own pose and the landmark estimate, and
+the cross-covariances ensure that subsequent observations are
+consistent.
+
+The EKF-SLAM recursion is the same as the EKF, with the enlarged state
+and a measurement model that depends on both the robot pose and the
+landmark position. The novelty is \emph{data association}: the robot
+must decide which landmark each measurement corresponds to. Incorrect
+associations cause the filter to diverge. In practice, one maintains a
+list of \emph{provisional landmarks} for newly observed features, and
+promotes them to confirmed landmarks once they have been observed
+multiple times.
+
+\begin{nb}[The loop closure effect]
+The most striking consequence of the correlation structure in SLAM is
+the \emph{loop closure}. Imagine the robot explores a building and
+returns to its starting point after a long trajectory. Along the way,
+odometric drift has accumulated, so the robot's estimate of its own
+position is inconsistent with the map it has built. When it re-observes
+a landmark it has already mapped, the EKF uses the cross-covariances to
+\emph{simultaneously} correct the entire trajectory and the entire map.
+The effect is dramatic: the whole map "snaps" into place, and the
+drift is eliminated retroactively, not just from the current pose but
+from all the past poses as well.
+
+This is the essence of SLAM: it is not just localization with a known
+map, and not just mapping with a known pose. It is the joint estimation
+of both, and the correlations are what make it work.
+\end{nb}
+
+\section{Takeaways}
+\label{sec:localization-takeaways}
+
+\begin{enumerate}
+    \item \textbf{Odometric localization} integrates the kinematic model
+          using encoder readings. It is simple but suffers from
+          \textbf{drift}: the error grows without bound due to
+          non-systematic perturbations (slippage), systematic
+          uncertainties (parameter errors), and numerical integration
+          errors.
+    \item The \textbf{Kalman filter} maintains a Gaussian distribution
+          over the state, represented by mean and covariance. It
+          alternates prediction (which increases uncertainty) and
+          correction (which decreases it), with the correction weighted
+          by the relative trust in prediction and measurement.
+    \item The \textbf{Kalman gain} automatically balances prediction and
+          measurement based on their covariances. If the prediction is
+          uncertain, the filter trusts the measurement more, and vice
+          versa.
+    \item The \textbf{extended Kalman filter} applies the Kalman filter
+          to a nonlinear system by linearizing around the current
+          estimate. The Jacobians of the model and of the measurement
+          function replace the constant matrices of the linear case.
+    \item \textbf{Landmark-based localization} uses range/bearing
+          measurements to known landmarks to correct odometric drift.
+          The landmarks provide absolute references, bounding the error.
+    \item \textbf{EKF-SLAM} extends this to the case of unknown maps:
+          the state includes both the robot pose and the landmark
+          positions, and the covariance matrix captures their
+          correlations. The \textbf{loop closure} effect uses these
+          correlations to correct the entire trajectory and map when a
+          previously seen landmark is re-observed.
+    \item \textbf{Data association} --- deciding which landmark each
+          measurement corresponds to --- is the critical challenge of
+          SLAM. Incorrect associations cause divergence.
+\end{enumerate}

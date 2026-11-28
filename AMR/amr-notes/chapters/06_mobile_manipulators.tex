@@ -1,0 +1,509 @@
+\chapter{Mobile Manipulators}
+\label{ch:mobile-manipulators}
+
+A \emph{mobile manipulator} is a robotic arm mounted on a mobile base.
+The motivation is straightforward: a fixed-base manipulator can only
+reach what falls inside its workspace, while a mobile manipulator can
+carry its workspace around the environment. The result is a system that
+combines the dexterity of an arm with the mobility of a wheeled
+platform. Typical examples are robotic assistants in domestic
+environments, picking arms mounted on autonomous guided vehicles in
+warehouses, and inspection robots with an onboard arm in industrial
+plants.
+
+The price of this combination is that the kinematics become more
+involved. The arm and the base are no longer independent, and
+controlling them as if they were two separate systems is not enough
+when the arm has to reach a specific point of the workspace. This
+chapter builds the kinematic model of the whole system, computes the
+end-effector velocity as a function of the inputs of both the base and
+the arm, and derives the inverse differential kinematics that
+coordinates the two.
+
+\section{Kinematic Model of the Whole System}
+\label{sec:mm-kinematic-model}
+
+Let \( q_b \in \mathbb{R}^{n_b} \) be the configuration of the mobile
+base, and let \( q_m \in \mathbb{R}^{n_m} \) be the joint coordinates
+of the manipulator. The configuration of the whole system is the
+concatenation
+\[
+q = \begin{pmatrix} q_b \\ q_m \end{pmatrix} \in \mathbb{R}^{n_b + n_m}.
+\]
+The manipulator, as seen in previous robotics courses, is
+unconstrained: its kinematic model is a set of independent integrators,
+one per joint,
+\[
+\dot{q}_m = u_m.
+\]
+The mobile base is subject to nonholonomic constraints, and its
+kinematic model has the form
+\[
+\dot{q}_b = G_b(q_b) \, u_b,
+\]
+where \( u_b \) collects the pseudo-velocities (for a unicycle,
+\( u_b = (v, \omega) \)).
+
+Stacking the two, we obtain the kinematic model of the whole system:
+\begin{equation}
+\label{eq:mm-kinematic-model}
+\dot{q} =
+\begin{pmatrix} \dot{q}_b \\ \dot{q}_m \end{pmatrix}
+=
+\begin{pmatrix}
+    G_b(q_b) \, u_b \\
+    u_m
+\end{pmatrix}
+=
+\underbrace{
+\begin{pmatrix}
+    G_b(q_b) & \mathcal{O} \\
+    \mathcal{O} & I
+\end{pmatrix}}_{G(q)}
+\begin{pmatrix} u_b \\ u_m \end{pmatrix}
+= G(q) \, u.
+\end{equation}
+The matrix \( G(q) \) is \emph{block diagonal}: the base and the arm do
+not interact at the kinematic level. For a unicycle base carrying a
+manipulator with \( n_m \) joints, the structure is
+\[
+\begin{pmatrix}
+    \dot{x} \\ \dot{y} \\ \dot{\theta} \\
+    \dot{q}_{m,1} \\ \vdots \\ \dot{q}_{m,n_m}
+\end{pmatrix}
+=
+\left(
+\begin{array}{cc|ccc}
+    \cos\theta & 0 & 0 & \dots & 0 \\
+    \sin\theta & 0 & 0 & \dots & 0 \\
+    0 & 1 & 0 & \dots & 0 \\
+    \hline
+    0 & 0 & 1 & \dots & 0 \\
+    \vdots & \vdots & \vdots & \ddots & \vdots \\
+    0 & 0 & 0 & \dots & 1
+\end{array}
+\right)
+\begin{pmatrix}
+    v \\ \omega \\ u_{m,1} \\ \vdots \\ u_{m,n_m}
+\end{pmatrix}.
+\]
+This block-diagonal structure is what makes the problem \emph{decouple}
+in the configuration space.
+
+\section{Planning in C-space Decouples, Task-Space Does Not}
+\label{sec:mm-decoupling}
+
+If the task is simply to move the whole robot from an initial
+configuration \( q_i \) to a final configuration \( q_f \), avoiding
+obstacles along the way, then the problem decouples naturally. A path
+for the base can be planned independently of a path for the arm,
+because the kinematic constraints of the base act only on \( q_b \), and
+the arm has no constraints of its own.
+
+If, however, the task is to move the \emph{end-effector} along a
+prescribed trajectory in the workspace --- which is the typical use case
+for a mobile manipulator --- then the two subsystems are coupled. The
+end-effector pose depends on both \( q_b \) and \( q_m \), so we cannot
+plan for the base without caring about the arm, and vice versa. We need
+the differential kinematics of the whole system, and its inversion.
+
+\section{Differential Kinematics}
+\label{sec:mm-differential-kinematics}
+
+Let
+\[
+y_e = k_e(q) = k_e(q_b, q_m)
+\]
+be the pose of the end-effector, decomposed into a Cartesian position
+\( p_e \) and an orientation representation (Euler angles, rotation
+matrix, or quaternion). Differentiating with respect to time,
+\begin{equation}
+\label{eq:mm-diff-kinematics}
+\dot{y}_e
+= \underbrace{\frac{\partial k_e}{\partial q_b}}_{J_b} \dot{q}_b
++ \underbrace{\frac{\partial k_e}{\partial q_m}}_{J_m} \dot{q}_m
+= J_b \dot{q}_b + J_m \dot{q}_m,
+\end{equation}
+where \( J_b \) and \( J_m \) are the Jacobians of the end-effector with
+respect to the base and to the arm, respectively. Substituting the
+kinematic models of the base and the arm into
+\cref{eq:mm-diff-kinematics},
+\begin{equation}
+\label{eq:mm-diff-kinematics-2}
+\dot{y}_e = J_b(q) \, G_b(q_b) \, u_b + J_m(q) \, u_m
+= \begin{pmatrix} J_b(q) G_b(q_b) & J_m(q) \end{pmatrix}
+  \begin{pmatrix} u_b \\ u_m \end{pmatrix}
+= J_{mm}(q) \, u.
+\end{equation}
+The matrix \( J_{mm}(q) \), of size \( m \times (n_b + n_m) \), is
+called the \textbf{Jacobian of the mobile manipulator}. Despite the
+name, it is not a Jacobian in the strict mathematical sense --- it is
+not the matrix of partial derivatives of a single function, because it
+contains the product \( J_b G_b \). It is, however, the matrix that maps
+the inputs of the base and of the arm to the end-effector velocity, and
+this is what matters for control.
+
+\begin{nb}[{What a Jacobian is,} and why we use it here]
+A Jacobian is the matrix of first-order partial derivatives of a
+vector-valued function. Given \( f : \mathbb{R}^n \to \mathbb{R}^m \),
+the Jacobian \( J(x) \) is the \( m \times n \) matrix with entries
+\( J_{ij} = \partial f_i / \partial x_j \). Its role is to
+\emph{linearize} the function locally: for small displacements
+\( \Delta x \),
+\[
+f(x + \Delta x) \approx f(x) + J(x) \, \Delta x.
+\]
+In robotics, this is exactly how we pass from positions to velocities:
+the end-effector velocity is the Jacobian times the joint velocity. This
+is the fundamental reason why we work with Jacobians throughout the
+course: they turn a nonlinear kinematic problem into a \emph{linear}
+problem in velocities, and velocities are the level at which our
+kinematic models live.
+
+The Jacobian of the mobile manipulator, \( J_{mm} \), plays the same
+role for the combined system: it maps the joint velocities of the base
+and of the arm, \( u \), to the end-effector velocity, \( \dot{y}_e \).
+The block-diagonal structure of \( G(q) \) would suggest that the base
+and the arm are independent, but \( J_b \) and \( J_m \) are not
+block diagonal, and this is where the coupling enters.
+\end{nb}
+
+If \( n_b + n_m > m \) --- which is typically the case, since a unicycle
+base has \( n_b = 3 \) and a spatial arm has \( n_m = 6 \) or \( 7 \),
+while \( m = 6 \) for a full pose task --- the mobile manipulator is
+\emph{kinematically redundant}. There are more degrees of freedom than
+are strictly required to execute the task. This redundancy is not a
+problem, it is a resource that can be exploited, as we will see in
+\cref{sec:mm-null-space}.
+
+\section{Example: 2R Planar Arm on a Unicycle}
+\label{sec:mm-example}
+
+Consider a 2R planar manipulator mounted on a unicycle. The arm is
+fixed on the sagittal axis of the base, at distance \( d \) from the
+midpoint of the wheel axle. Its configuration is
+\[
+q = \begin{pmatrix} x & y & \theta & q_1 & q_2 \end{pmatrix}^\top,
+\]
+and the inputs are
+\[
+u = \begin{pmatrix} v & \omega & \dot{q}_1 & \dot{q}_2 \end{pmatrix}^\top.
+\]
+We denote by \( a_1, a_2 \) the lengths of the links of the arm.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.35\linewidth]{images/mobile_manipulator.eps}
+    \caption{A 2R planar manipulator mounted on a unicycle. The shoulder
+    is at distance \( d \) from the midpoint of the wheel axle.}
+    \label{fig:mm-example}
+\end{figure}
+
+The position of the end-effector is the composition of three
+contributions: the base, the shoulder offset, and the two links of the
+arm. In compact notation, with \( c_\theta = \cos\theta \),
+\( s_\theta = \sin\theta \), \( c_{\theta1} = \cos(\theta + q_1) \),
+etc.,
+\begin{equation}
+\label{eq:mm-end-effector}
+\begin{pmatrix} p_x \\ p_y \end{pmatrix}
+=
+\begin{pmatrix}
+    x + d\,c_\theta + a_1\,c_{\theta1} + a_2\,c_{\theta12} \\
+    y + d\,s_\theta + a_1\,s_{\theta1} + a_2\,s_{\theta12}
+\end{pmatrix}.
+\end{equation}
+Differentiating \cref{eq:mm-end-effector}, we obtain the two Jacobians
+\begin{align}
+J_b &=
+\begin{pmatrix}
+    1 & 0 & -d\,s_\theta - a_1\,s_{\theta1} - a_2\,s_{\theta12} \\
+    0 & 1 &  d\,c_\theta + a_1\,c_{\theta1} + a_2\,c_{\theta12}
+\end{pmatrix}, \\[1ex]
+J_m &=
+\begin{pmatrix}
+    -a_1\,s_{\theta1} - a_2\,s_{\theta12} & -a_2\,s_{\theta12} \\
+     a_1\,c_{\theta1} + a_2\,c_{\theta12} &  a_2\,c_{\theta12}
+\end{pmatrix}.
+\end{align}
+The unicycle kinematic model is
+\[
+G_b(q_b) =
+\begin{pmatrix}
+    \cos\theta & 0 \\
+    \sin\theta & 0 \\
+    0 & 1
+\end{pmatrix}.
+\]
+Multiplying,
+\[
+J_b G_b =
+\begin{pmatrix}
+    c_\theta & -d\,s_\theta - a_1\,s_{\theta1} - a_2\,s_{\theta12} \\
+    s_\theta &  d\,c_\theta + a_1\,c_{\theta1} + a_2\,c_{\theta12}
+\end{pmatrix},
+\]
+and the mobile manipulator Jacobian is
+\begin{equation}
+\label{eq:mm-jacobian-example}
+J_{mm}(q) =
+\begin{pmatrix}
+    c_\theta & -d\,s_\theta - a_1 s_{\theta1} - a_2 s_{\theta12}
+    & -a_1 s_{\theta1} - a_2 s_{\theta12} & -a_2 s_{\theta12} \\[1ex]
+    s_\theta &  d\,c_\theta + a_1 c_{\theta1} + a_2 c_{\theta12}
+    &  a_1 c_{\theta1} + a_2 c_{\theta12} &  a_2 c_{\theta12}
+\end{pmatrix}.
+\end{equation}
+A striking fact: if \( d > 0 \), \( J_{mm} \) is \emph{never singular}.
+It always has rank 2, for every configuration. This means that any
+end-effector velocity can be realized at any configuration. Compare with
+a 2R planar arm on a fixed base: that arm has singularities (for
+example, when fully extended or fully folded), at which certain
+end-effector velocities cannot be produced. Adding the degrees of
+freedom of the mobile base \emph{removes} the singularities of the arm.
+
+\begin{nb}[Why adding the base removes the arm singularities]
+A 2R planar arm alone has Jacobian \( J_m \) of size \( 2 \times 2 \).
+Its determinant vanishes when the arm is fully extended
+(\( q_2 = 0 \)) or fully folded (\( q_2 = \pi \)), i.e.\ when the two
+links are collinear. At those configurations, the arm cannot move the
+end-effector radially: it can only move it tangentially. Physically, the
+two joints' contributions to the radial direction cancel out.
+
+When the arm is mounted on a unicycle, the base itself contributes a
+radial direction (moving forward at velocity \( v \)). The combined
+Jacobian \( J_{mm} = [J_b G_b, J_m] \) has 4 columns for 2 rows: even if
+the two arm columns become collinear, the two base columns still provide
+two independent directions. Adding redundant degrees of freedom to a
+system cannot create new singularities, and typically removes existing
+ones. This is a general phenomenon in robotics: redundancy is a
+\emph{robustness} resource against singular configurations.
+\end{nb}
+
+\section{Inverse Differential Kinematics}
+\label{sec:mm-inverse-kinematics}
+
+Given a desired end-effector velocity \( \dot{y}_d \), we want to find
+inputs \( u = (u_b, u_m) \) such that
+\[
+J_{mm}(q) \, u = \dot{y}_d.
+\]
+This is the \textbf{inverse differential kinematics} problem for the
+mobile manipulator. Since \( J_{mm} \) is \( m \times (n_b + n_m) \)
+with \( n_b + n_m > m \), the system is underdetermined: there are
+infinitely many solutions. The natural choice is the one with minimum
+norm, given by the \textbf{Moore--Penrose pseudo-inverse}:
+\begin{equation}
+\label{eq:mm-pseudoinverse}
+u = J_{mm}^\# \, \dot{y}_d
+= J_{mm}^\top (J_{mm} J_{mm}^\top)^{-1} \, \dot{y}_d.
+\end{equation}
+This realizes the desired velocity exactly, provided that \( J_{mm} \)
+has full row rank:
+\[
+J_{mm} u = J_{mm} J_{mm}^\# \dot{y}_d = \dot{y}_d.
+\]
+
+\begin{nb}[{What the pseudo-inverse is,} and why it gives the ``best'' solution]
+The pseudo-inverse generalizes the matrix inverse to non-square
+matrices. Given an \( m \times n \) matrix \( A \) with \( m < n \) and
+full row rank, the equation \( A x = b \) has infinitely many solutions.
+The pseudo-inverse \( A^\# = A^\top (A A^\top)^{-1} \) picks the one
+with the smallest Euclidean norm \( \|x\| \). Geometrically: among all
+the points of the affine subspace \( \{x : A x = b\} \), the
+pseudo-inverse picks the one closest to the origin.
+
+In our context, \( u = J_{mm}^\# \dot{y}_d \) is the input vector of
+minimum norm that produces the desired end-effector velocity
+\( \dot{y}_d \). Physically, it is the ``most economical'' way to
+achieve the task, in the sense that it minimizes the magnitude of the
+base and arm velocities. This is a good default, but it is not the only
+possible choice --- and it ignores every other consideration (obstacle
+avoidance, joint limits, energy). This is where redundancy enters.
+\end{nb}
+
+\section{Exploiting Redundancy: the Null Space}
+\label{sec:mm-null-space}
+
+Since \( u = J_{mm}^\# \dot{y}_d \) is only one of infinitely many
+solutions, we can add to it any vector that does not affect the task.
+The set of such vectors is the \emph{null space} of \( J_{mm} \):
+\[
+\mathcal{N}(J_{mm}) = \{ u : J_{mm} u = 0 \}.
+\]
+Any \( u_N \in \mathcal{N}(J_{mm}) \) can be added to the pseudo-inverse
+solution without changing the end-effector velocity:
+\[
+J_{mm} (J_{mm}^\# \dot{y}_d + u_N)
+= \dot{y}_d + 0 = \dot{y}_d.
+\]
+To project an arbitrary vector \( u_N \) onto the null space of
+\( J_{mm} \), we use the projector
+\begin{equation}
+\label{eq:mm-projector}
+\Pi = I - J_{mm}^\# J_{mm},
+\end{equation}
+which satisfies \( \Pi u_N \in \mathcal{N}(J_{mm}) \), hence
+\( J_{mm} (\Pi u_N) = 0 \).
+
+\begin{nb}[Intuition for the null space]
+Think of a redundant manipulator: 3 joints, end-effector in the plane,
+task of dimension 2. There are more controls than task constraints, so
+at each instant there is a one-dimensional ``family'' of joint velocity
+vectors that produce the same end-effector velocity. These form the null
+space of the Jacobian.
+
+The null space represents the \emph{self-motion} of the robot: motions
+that change the internal configuration but leave the end-effector where
+it is. For a 3R planar arm, for instance, you can move the elbow up and
+down while keeping the hand fixed --- that motion is in the null space.
+
+The null space is exactly the resource that makes redundancy useful. If
+there is an obstacle in the way of the elbow, you can move the elbow
+away along the null space without moving the hand. If a joint is
+approaching its limit, you can push it back along the null space without
+disturbing the task. This is the basis of every redundancy-resolution
+scheme in robotics.
+\end{nb}
+
+The next question is: what \( u_N \) to choose? Usually we want to
+maximize (or minimize) some scalar performance index \( H(q) \). For
+instance, \( H(q) \) could be the distance from a singular
+configuration (maximize), the manipulability measure (maximize), or the
+distance from joint limits (maximize). To maximize \( H \) locally, the
+natural choice is its gradient \( \nabla H(q) \), projected onto the
+null space:
+\begin{equation}
+\label{eq:mm-null-space-control}
+u = J_{mm}^\# \dot{y}_d + \alpha (I - J_{mm}^\# J_{mm}) \, \nabla H(q),
+\end{equation}
+where \( \alpha > 0 \) determines the strength of the secondary
+objective. More generally, if the direction we want to follow is
+\( u_N \), the projected direction is \( \Pi u_N \).
+
+\section{Accounting for the Nonholonomic Constraints}
+\label{sec:mm-nonholonomic}
+
+There is a subtlety. The first \( n_b \) components of \( u \) are
+\emph{pseudo-velocities} of the base, not generalized velocities. If we
+set \( u_N = \nabla H(q) \), the base components of \( u_N \) might
+violate the nonholonomic constraints, i.e.\ they might not be realizable
+by the actual inputs. To see this, note that the time derivative of
+\( H \) along the system motion is
+\[
+\dot{H}(q) = \frac{\partial H}{\partial q} \, \dot{q}
+= (\nabla H(q))^\top G(q) \, u.
+\]
+So to maximize the rate of increase of \( H \), the correct direction in
+the input space is not \( \nabla H(q) \) but
+\begin{equation}
+\label{eq:mm-gradient-input}
+u_N = G^\top(q) \, \nabla H(q)
+= \begin{pmatrix}
+    G_b^\top(q_b) & \mathcal{O} \\
+    \mathcal{O} & I
+\end{pmatrix}
+\nabla H(q).
+\end{equation}
+This is the projection of the gradient onto the space of admissible
+motions. In words: the base can only move in the directions allowed by
+its nonholonomic constraints, so the optimal direction for the secondary
+objective is computed in the space of the pseudo-velocities, not in the
+space of the configuration.
+
+\section{Closed-Loop Control}
+\label{sec:mm-closed-loop}
+
+The inverse differential kinematics derived so far is purely
+\emph{feedforward}: it assumes that \( J_{mm}(q) \) and \( \dot{y}_d \)
+are perfectly known and that the robot executes them exactly. In
+practice, \( q \) is known only through localization (with error), and
+the base and arm may not track the commanded velocities perfectly. A
+simple fix is to replace the feedforward \( \dot{y}_d \) with a feedback
+term
+\[
+\dot{y}_d + K (y_d - y_e),
+\]
+where \( y_d \) is the desired end-effector pose, \( y_e \) the actual
+one, and \( K \) a positive definite gain matrix. The final control law
+becomes
+\begin{equation}
+\label{eq:mm-final-control-law}
+u = J_{mm}^\# \big( \dot{y}_d + K(y_d - y_e) \big)
++ \alpha (I - J_{mm}^\# J_{mm}) \, G^\top(q) \, \nabla H(q).
+\end{equation}
+The first term drives the end-effector toward the desired trajectory
+(feedforward plus proportional feedback on the error). The second term
+uses the redundancy to optimize the secondary objective, without
+disturbing the primary task.
+
+\begin{nb}[{Proportional feedback,} in one line]
+The term \( K(y_d - y_e) \) is a \emph{proportional feedback}: the
+larger the error, the stronger the correction. If
+\( K = \mathrm{diag}(k_1, \dots, k_m) \) with \( k_i > 0 \), the error
+dynamics along each task dimension is approximately
+\( \dot{e}_i = -k_i e_i \), whose solution decays exponentially with
+rate \( k_i \). Larger \( k_i \) means faster convergence, but also more
+sensitivity to noise and possible oscillations if the loop delay is
+significant.
+
+Proportional feedback is the simplest control law that rejects small
+disturbances and model errors. It is the reason why, in practice, the
+pseudo-inverse solution alone is not enough: the model is never perfect,
+and the robot never executes the commanded velocities exactly.
+\end{nb}
+
+The closed-loop error dynamics of the mobile manipulator, under the
+control law \cref{eq:mm-final-control-law}, are approximately
+exponential in the task error. This mirrors what happens in trajectory
+tracking for the base alone (the chapter on motion control), where the
+stability of the closed-loop system is analyzed rigorously with
+Lyapunov's method and Barbalat's lemma. The tools are the same; what
+changes is that the error is now measured on the end-effector pose, not
+on the base configuration.
+
+\paragraph{A word of caution.}
+The control law above is purely \emph{kinematic}: it ignores the
+dynamics of the manipulator and of the base, and it assumes that the
+low-level velocity loops track the commanded velocities exactly. This is
+acceptable when the required velocities are small, so that the inertial
+couplings between the base and the arm are negligible. When they are
+not --- for instance, when a heavy arm is mounted on a small base, or
+when the task requires high accelerations --- the kinematic control law
+must be replaced (or augmented) by a dynamic model-based controller. As
+for fixed-base manipulators, robust feedback control of mobile
+manipulators must be designed on the basis of their dynamic model.
+
+\section{Takeaways}
+\label{sec:mm-takeaways}
+
+\begin{enumerate}
+    \item A mobile manipulator is a manipulator mounted on a mobile
+          base; its configuration is the concatenation
+          \( q = (q_b, q_m) \), and its kinematic model
+          \( \dot{q} = G(q) u \) has a block-diagonal structure.
+    \item In the configuration space the problem \emph{decouples}: the
+          base and the arm can be planned independently. In the task
+          space it does not: the end-effector pose depends on both.
+    \item The differential kinematics is
+          \( \dot{y}_e = J_{mm}(q) u \) with
+          \( J_{mm} = [J_b G_b, J_m] \). The matrix \( J_{mm} \) is the
+          Jacobian of the mobile manipulator.
+    \item Mobile manipulators are typically \emph{kinematically
+          redundant}, which removes the singularities of the arm and
+          allows the exploitation of the null space.
+    \item The inverse differential kinematics uses the pseudo-inverse:
+          \( u = J_{mm}^\# \dot{y}_d \) is the minimum-norm input that
+          realizes the desired task velocity.
+    \item The null space of \( J_{mm} \) represents the self-motion of
+          the robot; projecting a secondary objective (e.g.\ the
+          gradient of a performance index \( H(q) \)) onto the null
+          space allows optimizing it without disturbing the task.
+    \item The nonholonomic constraints of the base must be accounted
+          for: the correct gradient direction is
+          \( G^\top(q) \nabla H(q) \), not \( \nabla H(q) \).
+    \item The closed-loop control law combines the pseudo-inverse
+          solution with a proportional feedback on the task error and a
+          null-space projection of the secondary objective. It is valid
+          at the kinematic level, for small velocities.
+\end{enumerate}
